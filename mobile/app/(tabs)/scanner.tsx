@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -7,23 +7,51 @@ import {
   TextInput,
   ActivityIndicator,
   Alert,
+  ScrollView,
   Platform,
+  KeyboardAvoidingView,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import * as ImagePicker from 'expo-image-picker';
 import { Colors, Spacing } from '../../src/constants/theme';
-import { fetchProductByBarcode } from '../../src/services/apiClient';
+import { fetchProductByBarcode, uploadLabelImage } from '../../src/services/apiClient';
 import LabelCaptureModal from '../../src/components/LabelCaptureModal';
+import { GalleryIcon, TagIcon, CameraIcon } from '../../src/components/NutriIcons';
 
 export default function ScannerScreen() {
   const router = useRouter();
+  const [isFocused, setIsFocused] = useState(true);
   const [permission, requestPermission] = useCameraPermissions();
+  const [cameraKey, setCameraKey] = useState(0);
   const [scanned, setScanned] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [galleryLoading, setGalleryLoading] = useState(false);
   const [manualBarcode, setManualBarcode] = useState('');
   const [showManualInput, setShowManualInput] = useState(false);
   const [scannerError, setScannerError] = useState<string | null>(null);
   const [showLabelModal, setShowLabelModal] = useState(false);
+
+  // Reset scanner and remount CameraView cleanly whenever returning to this tab
+  useFocusEffect(
+    useCallback(() => {
+      setIsFocused(true);
+      setScanned(false);
+      setLoading(false);
+      setScannerError(null);
+      setCameraKey((k) => k + 1);
+      return () => {
+        setIsFocused(false);
+      };
+    }, [])
+  );
+
+  const handleRetryScan = () => {
+    setScannerError(null);
+    setScanned(false);
+    setLoading(false);
+    setCameraKey((k) => k + 1);
+  };
 
   const handleBarcodeScanned = async ({ data }: { data: string }) => {
     if (scanned || loading) return;
@@ -40,21 +68,77 @@ export default function ScannerScreen() {
     setLoading(false);
 
     if (result.success && result.product) {
-      // Navigate to product analysis screen with product details
       router.push({
         pathname: '/product/analysis',
         params: {
           productJson: JSON.stringify(result.product),
         },
       });
-      // Reset scan flag after navigation
-      setTimeout(() => setScanned(false), 2000);
     } else if (result.notFound) {
       setScannerError(
-        `Barcode "${barcode}" is not registered in Open Food Facts database yet.\n\nIn Step 3, you'll be able to snap a photo of its nutrition label directly!`
+        `Product barcode "${barcode}" was not found in the database. Tap Retry below or upload a nutrition label photo from your gallery.`
       );
     } else {
-      setScannerError(result.error || 'Failed to lookup barcode.');
+      setScannerError(result.error || 'Failed to lookup barcode. Tap Retry to scan again.');
+    }
+  };
+
+  const handleUploadFromGallery = async () => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission Needed', 'Please allow photo library access to upload a label.');
+        return;
+      }
+
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.85,
+      });
+
+      if (picked.canceled || !picked.assets?.length) return;
+
+      const asset = picked.assets[0];
+      setGalleryLoading(true);
+      setScannerError(null);
+
+      const ocrRes = await uploadLabelImage(asset.uri, asset.mimeType || 'image/jpeg');
+      setGalleryLoading(false);
+
+      if (ocrRes.success && ocrRes.data) {
+        const n = ocrRes.data.nutrients_per_100g;
+        const hasAnyNutrient = Object.values(n).some((v) => v !== null && v !== undefined);
+        if (hasAnyNutrient) {
+          const customProduct = {
+            barcode: `gallery-${Date.now()}`,
+            product_name: 'Uploaded Nutrition Label',
+            brand: 'Gallery OCR Scan',
+            serving_size: ocrRes.data.serving_size || '100g',
+            ingredients_text: ocrRes.data.ingredients_text,
+            allergens_text: ocrRes.data.allergens_text,
+            nutrients_per_100g: n,
+            source: 'gallery_ocr',
+            cached: false,
+          };
+          router.push({
+            pathname: '/product/analysis',
+            params: { productJson: JSON.stringify(customProduct) },
+          });
+          return;
+        }
+      }
+
+      Alert.alert(
+        'Could Not Read Label Automatically',
+        'Try a clearer photo of the Nutrition Facts table, or enter the values manually.',
+        [
+          { text: 'Enter Manually', onPress: () => setShowLabelModal(true) },
+          { text: 'OK' },
+        ]
+      );
+    } catch {
+      setGalleryLoading(false);
+      Alert.alert('Upload Failed', 'Could not process the selected image.');
     }
   };
 
@@ -72,12 +156,18 @@ export default function ScannerScreen() {
   };
 
   return (
-    <View style={styles.container}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: Colors.background }} behavior="padding">
+      <ScrollView
+        style={{ flex: 1, backgroundColor: Colors.background }}
+        contentContainerStyle={styles.container}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
       {/* Top Header */}
       <View style={styles.header}>
         <Text style={styles.title}>Scan Product Barcode</Text>
         <Text style={styles.subtitle}>
-          Align barcode inside the frame to fetch Open Food Facts nutrition
+          Align barcode inside the frame to fetch verified nutrition
         </Text>
       </View>
 
@@ -90,10 +180,12 @@ export default function ScannerScreen() {
           </View>
         ) : !permission.granted ? (
           <View style={styles.centerCard}>
-            <Text style={styles.cardEmoji}>📷</Text>
+            <View style={{ marginBottom: 10 }}>
+              <CameraIcon size={34} color="#5E359B" />
+            </View>
             <Text style={styles.cardHeading}>Camera Access Needed</Text>
             <Text style={styles.cardText}>
-              NutriLens needs camera access to scan barcodes automatically. You can also type a barcode manually below.
+              NutriLens needs camera access to scan barcodes automatically. You can also type a barcode manually or upload from gallery below.
             </Text>
             <TouchableOpacity style={styles.primaryButton} onPress={requestPermission}>
               <Text style={styles.primaryButtonText}>Grant Permission</Text>
@@ -101,22 +193,25 @@ export default function ScannerScreen() {
           </View>
         ) : (
           <View style={styles.cameraWrapper}>
-            <CameraView
-              style={StyleSheet.absoluteFill}
-              facing="back"
-              barcodeScannerSettings={{
-                barcodeTypes: [
-                  'ean13',
-                  'ean8',
-                  'upc_a',
-                  'upc_e',
-                  'code128',
-                  'code39',
-                  'qr',
-                ],
-              }}
-              onBarcodeScanned={scanned ? undefined : handleBarcodeScanned}
-            />
+            {isFocused && (
+              <CameraView
+                key={cameraKey}
+                style={StyleSheet.absoluteFill}
+                facing="back"
+                barcodeScannerSettings={{
+                  barcodeTypes: [
+                    'ean13',
+                    'ean8',
+                    'upc_a',
+                    'upc_e',
+                    'code128',
+                    'code39',
+                    'qr',
+                  ],
+                }}
+                onBarcodeScanned={scanned ? undefined : handleBarcodeScanned}
+              />
+            )}
 
             {/* Viewfinder Target Frame Overlay */}
             <View style={styles.overlay}>
@@ -128,8 +223,18 @@ export default function ScannerScreen() {
                 {loading && (
                   <View style={styles.loadingOverlay}>
                     <ActivityIndicator size="large" color="#FFFFFF" />
-                    <Text style={styles.loadingText}>Fetching from Open Food Facts...</Text>
+                    <Text style={styles.loadingText}>Fetching nutrition data...</Text>
                   </View>
+                )}
+                {!loading && (scanned || scannerError) && (
+                  <TouchableOpacity
+                    style={styles.retryCenterOverlay}
+                    onPress={handleRetryScan}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={styles.retryCenterSymbol}>↻</Text>
+                    <Text style={styles.retryCenterText}>Retry Scan</Text>
+                  </TouchableOpacity>
                 )}
               </View>
             </View>
@@ -140,16 +245,10 @@ export default function ScannerScreen() {
       {/* Error or Not Found Notification Banner */}
       {scannerError && (
         <View style={styles.errorBanner}>
-          <Text style={styles.errorTitle}>Lookup Notice</Text>
+          <Text style={styles.errorTitle}>Product Not Found</Text>
           <Text style={styles.errorBody}>{scannerError}</Text>
-          <TouchableOpacity
-            style={styles.retryButton}
-            onPress={() => {
-              setScannerError(null);
-              setScanned(false);
-            }}
-          >
-            <Text style={styles.retryButtonText}>Scan Another Code</Text>
+          <TouchableOpacity style={styles.retryButton} onPress={handleRetryScan}>
+            <Text style={styles.retryButtonText}>↻ Retry Scanner</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -211,12 +310,37 @@ export default function ScannerScreen() {
           </TouchableOpacity>
         </View>
 
+        {/* Upload from Gallery */}
+        <TouchableOpacity
+          style={styles.galleryButton}
+          onPress={handleUploadFromGallery}
+          disabled={galleryLoading}
+        >
+          {galleryLoading ? (
+            <ActivityIndicator size="small" color="#5B3491" />
+          ) : (
+            <View style={{ marginRight: 12 }}>
+              <GalleryIcon size={22} color="#5B3491" />
+            </View>
+          )}
+          <View style={{ flex: 1 }}>
+            <Text style={styles.galleryButtonTitle}>
+              {galleryLoading ? 'Reading Nutrition Label...' : 'Upload from Gallery'}
+            </Text>
+            <Text style={styles.ocrButtonSub}>
+              Pick a nutrition label photo from your phone
+            </Text>
+          </View>
+        </TouchableOpacity>
+
         {/* Nutrition Label Photo / OCR Mode Trigger */}
         <TouchableOpacity
           style={styles.ocrButton}
           onPress={() => setShowLabelModal(true)}
         >
-          <Text style={styles.ocrButtonEmoji}>🏷️</Text>
+          <View style={{ marginRight: 12 }}>
+            <TagIcon size={22} color="#237A45" />
+          </View>
           <View>
             <Text style={styles.ocrButtonTitle}>Capture Nutrition Label (OCR)</Text>
             <Text style={styles.ocrButtonSub}>Photograph or transcribe nutrition facts table</Text>
@@ -229,7 +353,8 @@ export default function ScannerScreen() {
         visible={showLabelModal}
         onClose={() => setShowLabelModal(false)}
       />
-    </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -495,5 +620,42 @@ const styles = StyleSheet.create({
   ocrButtonSub: {
     fontSize: 11,
     color: Colors.textSecondary,
+  },
+  galleryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#F3EEFA',
+    padding: 10,
+    borderRadius: 12,
+    marginTop: 10,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+  },
+  galleryButtonTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#5B3491',
+  },
+  retryCenterOverlay: {
+    backgroundColor: 'rgba(20, 20, 30, 0.78)',
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 999,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  retryCenterSymbol: {
+    fontSize: 20,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  retryCenterText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
 });

@@ -13,20 +13,23 @@ import { useEffect } from 'react';
 import { View, ActivityIndicator, StyleSheet } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../src/context/AuthContextProvider';
+import { hasCompletedOnboarding } from '../src/services/apiClient';
 
 export default function IndexScreen() {
   const router = useRouter();
-  const { isLoading, isAuthenticated } = useAuth();
+  const { isLoading, isAuthenticated, user, token } = useAuth();
 
   useEffect(() => {
     if (!isLoading) {
       if (isAuthenticated) {
-        router.replace('/(tabs)');
+        hasCompletedOnboarding(user?.email, token, user).then((done) => {
+          router.replace(done ? '/(tabs)' : '/onboarding/survey');
+        });
       } else {
         router.replace('/welcome');
       }
     }
-  }, [isLoading, isAuthenticated]);
+  }, [isLoading, isAuthenticated, user, token]);
 
   // Show a centered spinner while checking auth state
   return (

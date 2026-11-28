@@ -1,3 +1,4 @@
+from pathlib import Path
 from sqlalchemy.engine import make_url
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -6,14 +7,20 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Create SQLAlchemy engine with connection pool configuration
-engine = create_engine(
-    settings.sync_database_url,
-    pool_pre_ping=True,  # Test connections before using them
-    pool_size=5,
-    max_overflow=10,
-    connect_args={"connect_timeout": 3}  # Short timeout so health check doesn't hang if DB is offline
-)
+# Ensure local data directory exists for SQLite database
+_db_url = settings.sync_database_url
+if _db_url.startswith("sqlite"):
+    Path("data").mkdir(parents=True, exist_ok=True)
+    _connect_args = {"check_same_thread": False}
+    engine = create_engine(_db_url, pool_pre_ping=True, connect_args=_connect_args)
+else:
+    engine = create_engine(
+        _db_url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=10,
+        connect_args={"connect_timeout": 3},
+    )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()

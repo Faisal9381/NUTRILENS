@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
-from typing import Optional
+from typing import Optional, List
 from app.database.session import get_db
 from app.schemas.product import ProductResponse, ProductNotFoundResponse
 from app.services.product_service import ProductService
@@ -21,6 +21,17 @@ def get_optional_db():
     finally:
         if db is not None:
             db.close()
+
+
+@router.get("/search", response_model=List[ProductResponse])
+async def search_products(
+    q: Optional[str] = Query(default=None, description="Search by product name, brand, or barcode"),
+    category: Optional[str] = Query(default=None, description="Filter by food category"),
+    limit: int = Query(default=20, ge=1, le=50),
+    db: Optional[Session] = Depends(get_optional_db),
+):
+    """Search verified products in the SQL database and official USDA FoodData Central."""
+    return await ProductService.search_products(query=q, category=category, limit=limit, db=db)
 
 
 @router.get(

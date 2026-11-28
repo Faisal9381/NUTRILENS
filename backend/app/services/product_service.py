@@ -1,9 +1,11 @@
 import logging
-from typing import Optional, Tuple
+from typing import Optional, List
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from app.models.product import Product
 from app.schemas.product import ProductResponse, NutrientsSchema
 from app.services.open_food_facts import OpenFoodFactsService
+from app.services.usda_fdc_service import USDAFoodDataService
 
 logger = logging.getLogger("nutrilens.product_service")
 
@@ -61,15 +63,16 @@ class ProductService:
             except Exception as exc:
                 logger.warning(f"Database lookup failed for barcode {clean_barcode}: {exc}")
 
-        # 2. Cache miss: Fetch from Open Food Facts API
-        logger.info(f"Cache miss for {clean_barcode}. Querying Open Food Facts API...")
-        raw_product = await OpenFoodFactsService.fetch_product_by_barcode(clean_barcode)
+        # 2. Cache miss: Query Official USDA FoodData Central Government API first
+        logger.info(f"Cache miss for {clean_barcode}. Querying USDA FoodData Central & Open Food Facts...")
+        parsed_data = await USDAFoodDataService.fetch_by_barcode(clean_barcode)
 
-        if not raw_product:
-            return None
-
-        # 3. Parse and standardize attributes
-        parsed_data = OpenFoodFactsService.parse_product_payload(clean_barcode, raw_product)
+        # 3. Fallback to Open Food Facts v2 API if not in USDA FDC
+        if not parsed_data:
+            raw_product = await OpenFoodFactsService.fetch_product_by_barcode(clean_barcode)
+            if not raw_product:
+                return None
+            parsed_data = OpenFoodFactsService.parse_product_payload(clean_barcode, raw_product)
 
         # 4. Cache to PostgreSQL if DB is available
         saved_product = None
@@ -113,3 +116,94 @@ class ProductService:
             cached=False,
             created_at=None,
         )
+
+    @classmethod
+    async def search_products(
+        cls,
+        query: Optional[str] = None,
+        category: Optional[str] = None,
+        limit: int = 20,
+        db: Optional[Session] = None,
+    ) -> List[ProductResponse]:
+        """
+        Search products in the local SQL database first, and enrich with
+        official USDA FoodData Central government database when searching by name.
+        """
+        results: List[ProductResponse] = []
+        seen_barcodes = set()
+
+        if db is not None:
+            q_obj = db.query(Product)
+            if category and category.strip():
+                cat_term = f"%{category.strip()}%"
+                q_obj = q_obj.filter(Product.categories.ilike(cat_term))
+            if query and query.strip():
+                term = f"%{query.strip()}%"
+                q_obj = q_obj.filter(
+                    or_(
+                        Product.product_name.ilike(term),
+                        Product.brand.ilike(term),
+                        Product.categories.ilike(term),
+                        Product.barcode.ilike(term),
+                    )
+                )
+            rows = q_obj.order_by(Product.id.asc()).limit(limit).all()
+            for r in rows:
+                seen_barcodes.add(r.barcode)
+                results.append(cls._model_to_schema(r, cached=True))
+
+        # Enrich with live USDA FoodData Central government search if user typed a query
+        if query and query.strip() and len(results) < limit:
+            usda_items = await USDAFoodDataService.search_foods(
+                query=query.strip(), limit=min(8, limit - len(results))
+            )
+            for item in usda_items:
+                bc = item["barcode"]
+                if bc in seen_barcodes:
+                    continue
+                seen_barcodes.add(bc)
+                if db is not None:
+                    try:
+                        existing = db.query(Product).filter(Product.barcode == bc).first()
+                        if existing:
+                            results.append(cls._model_to_schema(existing, cached=True))
+                            continue
+                        new_p = Product(**item)
+                        db.add(new_p)
+                        db.commit()
+                        db.refresh(new_p)
+                        results.append(cls._model_to_schema(new_p, cached=False))
+                        continue
+                    except Exception:
+                        db.rollback()
+                nutrients = NutrientsSchema(
+                    energy_kcal=item.get("energy_kcal_100g"),
+                    fat=item.get("fat_100g"),
+                    saturated_fat=item.get("saturated_fat_100g"),
+                    carbohydrates=item.get("carbohydrates_100g"),
+                    sugars=item.get("sugars_100g"),
+                    added_sugars=item.get("added_sugars_100g"),
+                    fiber=item.get("fiber_100g"),
+                    proteins=item.get("proteins_100g"),
+                    salt=item.get("salt_100g"),
+                    sodium=item.get("sodium_100g"),
+                )
+                results.append(
+                    ProductResponse(
+                        id=None,
+                        barcode=bc,
+                        product_name=item.get("product_name"),
+                        brand=item.get("brand"),
+                        categories=item.get("categories"),
+                        serving_size=item.get("serving_size"),
+                        image_url=None,
+                        ingredients_text=item.get("ingredients_text"),
+                        allergens_text=None,
+                        nutrients_per_100g=nutrients,
+                        source=item.get("source", "usda_fooddata_central"),
+                        cached=False,
+                        created_at=None,
+                    )
+                )
+
+        return results

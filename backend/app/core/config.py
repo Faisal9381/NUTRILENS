@@ -29,10 +29,13 @@ class Settings(BaseSettings):
 
     # Google Gemini AI
     GEMINI_API_KEY: str | None = None
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash"
 
     # Google OAuth
     GOOGLE_CLIENT_ID: str | None = None
+
+    # Official USDA FoodData Central Government API
+    USDA_API_KEY: str = "DEMO_KEY"
 
     @computed_field
     @property

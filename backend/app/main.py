@@ -2,7 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.core.config import settings
-from app.routers import health, products, nutrition, ai, auth, scan_history
+from app.routers import health, products, nutrition, ai, auth, scan_history, nutrition_profile
 from app.database.session import engine, Base
 import logging
 
@@ -48,14 +48,22 @@ app.include_router(nutrition.router, prefix=settings.API_V1_PREFIX)
 app.include_router(ai.router, prefix=settings.API_V1_PREFIX)
 app.include_router(auth.router, prefix=settings.API_V1_PREFIX)
 app.include_router(scan_history.router, prefix=settings.API_V1_PREFIX)
+app.include_router(nutrition_profile.router, prefix=settings.API_V1_PREFIX)
 
 
 @app.on_event("startup")
 def startup_event():
-    # Attempt to create tables if DB is connected
+    # Create tables and seed government-verified nutrition dataset
     try:
         Base.metadata.create_all(bind=engine)
-        logger.info("Database tables verified/created successfully.")
+        from app.database.session import SessionLocal
+        from app.services.govt_seed_data import seed_verified_products
+        db = SessionLocal()
+        try:
+            seed_verified_products(db)
+        finally:
+            db.close()
+        logger.info("Database tables and verified product dataset initialized successfully.")
     except Exception as exc:
         logger.warning(f"Could not initialize database tables at startup: {exc}")
 

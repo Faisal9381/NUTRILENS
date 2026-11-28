@@ -1,601 +1,935 @@
 /**
  * NutriLens — Home Screen (Main Dashboard)
  *
- * Design reference: image 3 (dark-themed card UI).
- * Adapts the dark card-heavy layout with NutriLens content:
- *   - Dark background (#0C1710 / #0F1E14)
- *   - Mint-green accent (#2ECC71 / #34D399)
- *   - Rounded dark-green cards with subtle borders
- *   - Greeting header + user avatar
- *   - Prominent "Scan Product" hero CTA
- *   - Feature cards row: Score, History, Compare
- *   - Recent scans section with placeholder cards
- *   - AI Assistant quick-access card
- *   - Backend status indicator (subtle, collapsed by default)
+ * Styled after the reference dashboard:
+ *   - Soft lavender top header with greeting, subtitle, and badged user avatar
+ *   - Curved purple gradient search banner with pill search bar
+ *   - 2-column pastel bento cards (Scan a Product, Ask NutriLens AI)
+ *   - 3-column pastel quick category pills (Food, Nutrition Score, Recent Scans)
+ *   - Horizontal product carousels with floating score badges ("Top Scanned Food")
  */
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
+  TextInput,
   ActivityIndicator,
   StatusBar,
-  Dimensions,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../../src/context/AuthContextProvider';
-import { checkBackendHealth, HealthCheckResponse } from '../../src/services/apiClient';
+import {
+  checkBackendHealth,
+  fetchNutritionProfile,
+  HealthCheckResponse,
+  NutritionProfilePayload,
+} from '../../src/services/apiClient';
+import {
+  SearchIcon,
+  SparkleIcon,
+  FoodIcon,
+  RewardsTrophyIcon,
+  CompareIcon,
+} from '../../src/components/NutriIcons';
 
-const { width } = Dimensions.get('window');
+function getPersonalizedSubtitle(profile: NutritionProfilePayload | null): string {
+  if (!profile) return 'Ready to make a smart choice?';
+  switch (profile.primary_goal) {
+    case 'Muscle building / Gym':
+      return 'Fueling your muscle-building & high-protein goals.';
+    case 'Weight management':
+      return 'Smart, calorie-conscious choices every day.';
+    case 'Sugar-conscious eating':
+      return 'Keeping added sugars in check today.';
+    case 'Healthy lifestyle':
+      return 'Balanced nutrition for everyday wellness.';
+    case 'General fitness':
+      return 'Powering your daily fitness routine.';
+    default:
+      return 'Ready to make a smart choice?';
+  }
+}
 
-// ── Color palette (dark theme) ──────────────────────────────────────────────
 const C = {
-  bg:            '#0C1710',
-  card:          '#142019',
-  cardAlt:       '#1A2B20',
-  border:        '#1E3326',
-  borderBright:  '#264A33',
-  accent:        '#2ECC71',
-  accentDark:    '#1A9150',
-  accentMuted:   '#3DAB68',
-  textPrimary:   '#E8F5EC',
-  textSecondary: '#6DAB86',
-  textMuted:     '#3D6650',
-  white:         '#FFFFFF',
-  danger:        '#E05C5C',
-  warning:       '#D99424',
+  headerBg: '#F3EEFA',
+  pageBg: '#FFFFFF',
+  purpleDark: '#69359C',
+  purpleLight: '#844BC7',
+  purpleText: '#5E359B',
+  textPrimary: '#16161E',
+  textSecondary: '#5B5E6D',
+  textMuted: '#8B8E9C',
+  bentoPurple: '#F5ECFF',
+  bentoCream: '#FDF3D7',
+  catPeach: '#FCECE8',
+  catPink: '#F7EBFA',
+  catBlue: '#EAF3FF',
+  badgeGreen: '#32B744',
+  badgeAmber: '#E59A1A',
+  badgeGray: '#6B7280',
+  border: '#ECECF2',
+  white: '#FFFFFF',
 };
 
-export default function HomeScreen() {
-  const router  = useRouter();
-  const { user, logout } = useAuth();
+interface FeaturedProduct {
+  id: string;
+  name: string;
+  size: string;
+  score: string;
+  badgeColor: string;
+  emoji: string;
+  tint: string;
+  barcode: string;
+}
 
-  const [health, setHealth]         = useState<HealthCheckResponse | null>(null);
-  const [healthLoading, setHL]      = useState(true);
+const TOP_SCANNED_FOOD: FeaturedProduct[] = [
+  {
+    id: '1',
+    name: 'Coca-Cola Crisp Taste Diet Coke',
+    size: '330.0ml',
+    score: 'NR',
+    badgeColor: C.badgeGray,
+    emoji: '🥤',
+    tint: '#FDECEC',
+    barcode: '5449000131805',
+  },
+  {
+    id: '2',
+    name: 'Amul Taaza Homogenised Toned Milk',
+    size: '200.0ml',
+    score: '3.3',
+    badgeColor: C.badgeGreen,
+    emoji: '🥛',
+    tint: '#EAF4FF',
+    barcode: '8901262010023',
+  },
+  {
+    id: '3',
+    name: 'Yoga Bar High Protein Oats Dark...',
+    size: '250.0g',
+    score: '3.6',
+    badgeColor: C.badgeGreen,
+    emoji: '🥣',
+    tint: '#F3ECFF',
+    barcode: '8906097750014',
+  },
+  {
+    id: '4',
+    name: 'Britannia NutriChoice Digestive',
+    size: '200.0g',
+    score: '3.1',
+    badgeColor: C.badgeGreen,
+    emoji: '🍪',
+    tint: '#FEF5E4',
+    barcode: '8901063092013',
+  },
+];
+
+const POPULAR_SNACKS: FeaturedProduct[] = [
+  {
+    id: '5',
+    name: 'Makhana Roasted Himalayan Salt',
+    size: '75.0g',
+    score: '4.2',
+    badgeColor: C.badgeGreen,
+    emoji: '🍿',
+    tint: '#ECFDF3',
+    barcode: '8908005471012',
+  },
+  {
+    id: '6',
+    name: 'Epigamia Greek Yogurt Natural',
+    size: '90.0g',
+    score: '4.4',
+    badgeColor: C.badgeGreen,
+    emoji: '🍨',
+    tint: '#F0F9FF',
+    barcode: '8906082420014',
+  },
+  {
+    id: '7',
+    name: 'Maggi 2-Minute Masala Noodles',
+    size: '70.0g',
+    score: '1.9',
+    badgeColor: C.badgeAmber,
+    emoji: '🍜',
+    tint: '#FFF7ED',
+    barcode: '8901058851298',
+  },
+];
+
+export default function HomeScreen() {
+  const router = useRouter();
+  const { user, token } = useAuth();
+
+  const [health, setHealth] = useState<HealthCheckResponse | null>(null);
+  const [healthLoading, setHealthLoading] = useState(true);
   const [showStatus, setShowStatus] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [nutritionProfile, setNutritionProfile] = useState<NutritionProfilePayload | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
 
   useEffect(() => {
     (async () => {
       const r = await checkBackendHealth();
       if (r.success && r.data) setHealth(r.data);
-      setHL(false);
+      setHealthLoading(false);
     })();
   }, []);
 
-  /* Greeting */
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-  const displayName = user?.email?.split('@')[0] ?? 'there';
+  const loadUserNutritionProfile = useCallback(async () => {
+    const fallback = (user?.nutritional_preferences as any)?.survey_answers;
+    if (token && !token.startsWith('demo_token_')) {
+      setProfileLoading(true);
+      const res = await fetchNutritionProfile(token);
+      setProfileLoading(false);
+      if (res.success && res.data) {
+        setNutritionProfile({
+          primary_goal: res.data.primary_goal,
+          food_priority: res.data.food_priority,
+          nutritional_focus: res.data.nutritional_focus,
+          sugar_importance: res.data.sugar_importance,
+          activity_level: res.data.activity_level,
+        });
+        return;
+      }
+    }
+    if (fallback) {
+      setNutritionProfile(fallback);
+    }
+  }, [token, user]);
 
-  /* Backend status pill color */
+  useFocusEffect(
+    useCallback(() => {
+      loadUserNutritionProfile();
+    }, [loadUserNutritionProfile])
+  );
+
+  const prefName = (user?.nutritional_preferences as any)?.preferred_name?.trim();
+  const rawName = prefName || user?.email?.split('@')[0] || 'There';
+  const displayName = prefName ? rawName : rawName.charAt(0).toUpperCase() + rawName.slice(1);
   const apiOnline = !!health;
-  const dbOk      = health?.database?.status === 'connected';
+  const dbOk = health?.database?.status === 'connected';
+
+  const handleSearchSubmit = () => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      router.push('/categories');
+      return;
+    }
+    if (/^\d{6,14}$/.test(trimmed)) {
+      router.push({ pathname: '/product/analysis', params: { barcode: trimmed } });
+    } else {
+      router.push({ pathname: '/categories', params: { q: trimmed } });
+    }
+  };
+
+  const openFeaturedProduct = (item: FeaturedProduct) => {
+    router.push({
+      pathname: '/product/analysis',
+      params: { barcode: item.barcode },
+    });
+  };
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <StatusBar barStyle="light-content" />
+    <View style={styles.root}>
+      <StatusBar barStyle="dark-content" />
+      <SafeAreaView style={styles.safeTop} edges={['top']}>
+        {/* ── Top Lavender Header ─────────────────────────────────── */}
+        <View style={styles.header}>
+          <View style={styles.headerTextCol}>
+            <Text style={styles.greetingText} numberOfLines={1}>
+              Hi {displayName},
+            </Text>
+            <Text style={styles.subtitleText}>
+              {getPersonalizedSubtitle(nutritionProfile)}
+            </Text>
+          </View>
+
+          {/* Badged Avatar */}
+          <TouchableOpacity
+            onPress={() => router.push('/(tabs)/profile')}
+            onLongPress={() => setShowStatus(!showStatus)}
+            activeOpacity={0.85}
+            style={styles.avatarWrap}
+          >
+            <View style={styles.tierPill}>
+              <Text style={styles.tierPillText}>Basic</Text>
+            </View>
+            <View style={styles.avatarCircle}>
+              <Text style={styles.avatarLetter}>
+                {displayName.charAt(0).toUpperCase()}
+              </Text>
+            </View>
+            <View style={styles.countPill}>
+              <Text style={styles.countNumber}>5</Text>
+              <View
+                style={[
+                  styles.countDot,
+                  { backgroundColor: apiOnline ? C.purpleText : '#D95C52' },
+                ]}
+              />
+            </View>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
 
       <ScrollView
         style={styles.scroll}
-        contentContainerStyle={styles.container}
+        contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* ── Header ───────────────────────────────────────────── */}
-        <View style={styles.header}>
-          <View>
-            <Text style={styles.greetingText}>{greeting} 👋</Text>
-            <Text style={styles.usernameText}>{displayName}</Text>
-          </View>
-          <View style={styles.headerRight}>
-            {/* Backend status dot */}
-            <TouchableOpacity
-              onPress={() => setShowStatus(!showStatus)}
-              style={[
-                styles.statusDot,
-                { backgroundColor: apiOnline ? C.accentDark : C.danger },
-              ]}
+        {/* ── Curved Purple Search Banner ─────────────────────────── */}
+        <LinearGradient
+          colors={[C.purpleDark, C.purpleLight]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.searchBanner}
+        >
+          <View style={styles.searchPill}>
+            <View style={{ marginRight: 10 }}>
+              <SearchIcon size={18} color={C.purpleText} />
+            </View>
+            <TextInput
+              style={styles.searchInput}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              onSubmitEditing={handleSearchSubmit}
+              placeholder="Search to find what fits you"
+              placeholderTextColor={C.textMuted}
+              returnKeyType="search"
             />
-            {/* Avatar */}
-            <TouchableOpacity
-              onPress={() => router.push('/(tabs)/profile')}
-              style={styles.avatarBtn}
-            >
-              <Text style={styles.avatarText}>
-                {displayName.charAt(0).toUpperCase()}
-              </Text>
-            </TouchableOpacity>
           </View>
-        </View>
+        </LinearGradient>
 
-        {/* ── Backend status (expanded) ─────────────────────────── */}
+        {/* Optional Status Drawer (long-press avatar to inspect) */}
         {showStatus && (
           <View style={styles.statusCard}>
-            {healthLoading
-              ? <ActivityIndicator color={C.accent} size="small" />
-              : (
-                <View style={styles.statusRow}>
-                  <View style={[styles.pill, apiOnline ? styles.pillGreen : styles.pillRed]}>
-                    <Text style={styles.pillText}>{apiOnline ? '● API Online' : '● API Offline'}</Text>
-                  </View>
-                  <View style={[styles.pill, dbOk ? styles.pillGreen : styles.pillYellow]}>
-                    <Text style={styles.pillText}>{dbOk ? '● DB Connected' : '● DB Offline'}</Text>
-                  </View>
+            {healthLoading ? (
+              <ActivityIndicator color={C.purpleText} size="small" />
+            ) : (
+              <View style={styles.statusRow}>
+                <View style={[styles.statusPill, { backgroundColor: apiOnline ? '#E6F4EA' : '#FCEAE8' }]}>
+                  <Text style={[styles.statusPillText, { color: apiOnline ? '#1E7E34' : '#C62828' }]}>
+                    {apiOnline ? '● API Online' : '● API Offline'}
+                  </Text>
                 </View>
-              )
-            }
-            {!apiOnline && !healthLoading && (
-              <Text style={styles.statusHint}>
-                Start backend: uvicorn app.main:app --port 8000
-              </Text>
+                <View style={[styles.statusPill, { backgroundColor: dbOk ? '#E6F4EA' : '#FFF4DD' }]}>
+                  <Text style={[styles.statusPillText, { color: dbOk ? '#1E7E34' : '#B7791F' }]}>
+                    {dbOk ? '● DB Connected' : '● File Store Mode'}
+                  </Text>
+                </View>
+              </View>
             )}
           </View>
         )}
 
-        {/* ── Hero scan banner ─────────────────────────────────── */}
-        <TouchableOpacity
-          style={styles.heroBanner}
-          onPress={() => router.push('/(tabs)/scanner')}
-          activeOpacity={0.88}
-        >
-          <View style={styles.heroLeft}>
-            <View style={styles.scanFrameIcon}>
-              <View style={[styles.scanCorner, styles.scanTL]} />
-              <View style={[styles.scanCorner, styles.scanTR]} />
-              <View style={[styles.scanCorner, styles.scanBL]} />
-              <View style={[styles.scanCorner, styles.scanBR]} />
-              <Text style={styles.scanEmoji}>📷</Text>
-            </View>
-            <View>
-              <Text style={styles.heroTitle}>Scan a Product</Text>
-              <Text style={styles.heroSub}>Barcode or nutrition label</Text>
-            </View>
-          </View>
-          <View style={styles.heroArrow}>
-            <Text style={styles.heroArrowText}>›</Text>
-          </View>
-        </TouchableOpacity>
-
-        {/* ── Feature cards row ─────────────────────────────────── */}
-        <Text style={styles.sectionLabel}>FEATURES</Text>
-        <View style={styles.featureRow}>
+        {/* ── 2-Column Bento Feature Cards ────────────────────────── */}
+        <View style={styles.bentoRow}>
           <TouchableOpacity
-            style={styles.featureCard}
-            onPress={() => router.push('/product/analysis')}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.featureIcon}>📊</Text>
-            <Text style={styles.featureTitle}>Nutrition{'\n'}Score</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.featureCard}
-            onPress={() => router.push('/ai-chat')}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.featureIcon}>✨</Text>
-            <Text style={styles.featureTitle}>AI{'\n'}Assistant</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.featureCard}
-            onPress={() => router.push('/(tabs)/profile')}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.featureIcon}>⚖️</Text>
-            <Text style={styles.featureTitle}>Compare{'\n'}Products</Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* ── Recent Scans ──────────────────────────────────────── */}
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionLabel}>RECENT SCANS</Text>
-          <TouchableOpacity onPress={() => router.push('/(tabs)/profile')}>
-            <Text style={styles.viewAllText}>View All</Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Empty state card */}
-        <View style={styles.emptyScansCard}>
-          <Text style={styles.emptyIcon}>🔍</Text>
-          <Text style={styles.emptyTitle}>No scans yet</Text>
-          <Text style={styles.emptyBody}>
-            Scan a product barcode or photograph a nutrition label to get started.
-          </Text>
-          <TouchableOpacity
-            style={styles.emptyBtn}
+            style={[styles.bentoCard, { backgroundColor: C.bentoPurple }]}
             onPress={() => router.push('/(tabs)/scanner')}
+            activeOpacity={0.85}
           >
-            <Text style={styles.emptyBtnText}>+ Scan First Product</Text>
+            <View>
+              <Text style={styles.bentoTitle}>Scan a Product</Text>
+              <Text style={styles.bentoSub}>Know what you're buying.</Text>
+            </View>
+            <View style={styles.bentoGraphicWrap}>
+              <View style={styles.miniScanFrame}>
+                <View style={[styles.mCorner, styles.mTL]} />
+                <View style={[styles.mCorner, styles.mTR]} />
+                <View style={[styles.mCorner, styles.mBL]} />
+                <View style={[styles.mCorner, styles.mBR]} />
+                <View style={styles.miniBars}>
+                  <View style={styles.mBar} />
+                  <View style={[styles.mBar, { width: 3 }]} />
+                  <View style={styles.mBar} />
+                  <View style={[styles.mBar, { width: 2.5 }]} />
+                  <View style={styles.mBar} />
+                </View>
+              </View>
+            </View>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.bentoCard, { backgroundColor: C.bentoCream }]}
+            onPress={() => router.push('/ai-chat')}
+            activeOpacity={0.85}
+          >
+            <View>
+              <Text style={styles.bentoTitle}>Ask NutriLens AI</Text>
+              <Text style={styles.bentoSub}>Scan, Ask, Understand.</Text>
+            </View>
+            <View style={styles.bentoGraphicWrap}>
+              <View style={styles.aiGiftBadge}>
+                <SparkleIcon size={22} color={C.purpleText} />
+              </View>
+            </View>
           </TouchableOpacity>
         </View>
 
-        {/* ── AI Insights card ─────────────────────────────────── */}
-        <Text style={styles.sectionLabel}>AI NUTRITION ASSISTANT</Text>
-        <TouchableOpacity
-          style={styles.aiCard}
-          onPress={() => router.push('/ai-chat')}
-          activeOpacity={0.85}
-        >
-          <View style={styles.aiCardTop}>
-            <View style={styles.aiIconBadge}>
-              <Text style={styles.aiIconText}>✨</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.aiCardTitle}>Ask NutriLens AI</Text>
-              <Text style={styles.aiCardSub}>
-                Powered by Gemini — grounded in verified nutrition data
+        {/* ── Personalized Nutrition Overview Card ────────────────── */}
+        <View style={styles.profileOverviewCard}>
+          <View style={styles.profileOverviewHeader}>
+            <View>
+              <Text style={styles.profileOverviewTitle}>Your Nutrition Profile</Text>
+              <Text style={styles.profileOverviewSub}>
+                {nutritionProfile
+                  ? 'Product scans adapt to your saved goals'
+                  : 'Personalise your scan highlights'}
               </Text>
             </View>
-            <Text style={styles.aiArrow}>›</Text>
+            <TouchableOpacity
+              style={styles.editPrefsBtn}
+              onPress={() => router.push({ pathname: '/onboarding/survey', params: { mode: 'edit' } })}
+            >
+              <Text style={styles.editPrefsBtnText}>
+                {nutritionProfile ? 'Edit' : 'Set Up'}
+              </Text>
+            </TouchableOpacity>
           </View>
 
-          <View style={styles.aiChipRow}>
-            {['What is INS 471?', 'Is this product diabetic-friendly?', 'Compare fats'].map((q) => (
-              <View key={q} style={styles.aiChip}>
-                <Text style={styles.aiChipText}>{q}</Text>
+          {profileLoading ? (
+            <ActivityIndicator color={C.purpleText} size="small" style={{ marginVertical: 10 }} />
+          ) : nutritionProfile ? (
+            <View style={styles.prefGrid}>
+              <View style={styles.prefPill}>
+                <Text style={styles.prefPillLabel}>Goal</Text>
+                <Text style={styles.prefPillValue}>{nutritionProfile.primary_goal}</Text>
               </View>
-            ))}
-          </View>
-        </TouchableOpacity>
-
-        {/* ── NutriLens info strip ─────────────────────────────── */}
-        <View style={styles.infoStrip}>
-          <Text style={styles.infoStripText}>
-            🌿 NutriLens never fabricates nutritional data. All scores are calculated deterministically from verified sources.
-          </Text>
+              <View style={styles.prefPill}>
+                <Text style={styles.prefPillLabel}>Priority</Text>
+                <Text style={styles.prefPillValue}>{nutritionProfile.food_priority}</Text>
+              </View>
+              <View style={styles.prefPill}>
+                <Text style={styles.prefPillLabel}>Focus</Text>
+                <Text style={styles.prefPillValue}>{nutritionProfile.nutritional_focus}</Text>
+              </View>
+              <View style={styles.prefPill}>
+                <Text style={styles.prefPillLabel}>Activity</Text>
+                <Text style={styles.prefPillValue}>{nutritionProfile.activity_level}</Text>
+              </View>
+            </View>
+          ) : (
+            <TouchableOpacity
+              style={styles.setupBannerBtn}
+              onPress={() => router.push('/onboarding/survey')}
+            >
+              <Text style={styles.setupBannerBtnText}>
+                Complete 1-Minute Nutrition Survey →
+              </Text>
+            </TouchableOpacity>
+          )}
         </View>
 
-        {/* ── Sign Out (bottom) ─────────────────────────────────── */}
-        <TouchableOpacity
-          style={styles.signOutBtn}
-          onPress={async () => {
-            await logout();
-            router.replace('/welcome');
-          }}
+        {/* ── 3-Column Quick Category Tiles ───────────────────────── */}
+        <View style={styles.catRow}>
+          <TouchableOpacity
+            style={[styles.catTile, { backgroundColor: C.catPeach }]}
+            onPress={() => router.push('/categories')}
+            activeOpacity={0.85}
+          >
+            <View style={styles.catIconWrap}>
+              <FoodIcon size={22} color="#B8563E" />
+            </View>
+            <Text style={styles.catLabel}>Food</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.catTile, { backgroundColor: C.catPink }]}
+            onPress={() => router.push('/rewards')}
+            activeOpacity={0.85}
+          >
+            <View style={styles.catIconWrap}>
+              <RewardsTrophyIcon size={22} color={C.purpleText} />
+            </View>
+            <Text style={styles.catLabel}>My Rewards</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.catTile, { backgroundColor: C.catBlue }]}
+            onPress={() => router.push('/product/compare')}
+            activeOpacity={0.85}
+          >
+            <View style={styles.catIconWrap}>
+              <CompareIcon size={22} color="#3B5EC2" />
+            </View>
+            <Text style={styles.catLabel}>Compare</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* ── Top Scanned Food Carousel ───────────────────────────── */}
+        <View style={styles.sectionHeader}>
+          <Text style={styles.sectionTitle}>Top Scanned Food</Text>
+          <TouchableOpacity onPress={() => router.push('/categories')}>
+            <Text style={styles.viewAll}>View All</Text>
+          </TouchableOpacity>
+        </View>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.carouselContainer}
         >
-          <Text style={styles.signOutText}>Sign Out</Text>
-        </TouchableOpacity>
+          {TOP_SCANNED_FOOD.map((item) => (
+            <TouchableOpacity
+              key={item.id}
+              style={styles.productCard}
+              onPress={() => openFeaturedProduct(item)}
+              activeOpacity={0.85}
+            >
+              <View style={styles.productImageBox}>
+                <View style={[styles.productArtCircle, { backgroundColor: item.tint }]}>
+                  <Text style={styles.productEmoji}>{item.emoji}</Text>
+                </View>
+                <View style={[styles.scoreBadge, { backgroundColor: item.badgeColor }]}>
+                  <Text style={styles.scoreBadgeText}>{item.score}</Text>
+                </View>
+              </View>
+              <Text style={styles.productName} numberOfLines={2}>
+                {item.name}
+              </Text>
+              <Text style={styles.productSize}>{item.size}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+
+        {/* ── Popular Healthy Picks Carousel ──────────────────────── */}
+        <View style={[styles.sectionHeader, { marginTop: 22 }]}>
+          <Text style={styles.sectionTitle}>Healthy Picks</Text>
+          <TouchableOpacity onPress={() => router.push('/ai-chat')}>
+            <Text style={styles.viewAll}>Ask AI</Text>
+          </TouchableOpacity>
+        </View>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.carouselContainer}
+        >
+          {POPULAR_SNACKS.map((item) => (
+            <TouchableOpacity
+              key={item.id}
+              style={styles.productCard}
+              onPress={() => openFeaturedProduct(item)}
+              activeOpacity={0.85}
+            >
+              <View style={styles.productImageBox}>
+                <View style={[styles.productArtCircle, { backgroundColor: item.tint }]}>
+                  <Text style={styles.productEmoji}>{item.emoji}</Text>
+                </View>
+                <View style={[styles.scoreBadge, { backgroundColor: item.badgeColor }]}>
+                  <Text style={styles.scoreBadgeText}>{item.score}</Text>
+                </View>
+              </View>
+              <Text style={styles.productName} numberOfLines={2}>
+                {item.name}
+              </Text>
+              <Text style={styles.productSize}>{item.size}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+
+        <View style={{ height: 32 }} />
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
+  root: {
     flex: 1,
-    backgroundColor: C.bg,
+    backgroundColor: C.pageBg,
   },
-  scroll: {
-    flex: 1,
-    backgroundColor: C.bg,
+  safeTop: {
+    backgroundColor: C.headerBg,
   },
-  container: {
-    paddingHorizontal: 20,
-    paddingTop: 8,
-    paddingBottom: 48,
-  },
-
-  /* ── Header ── */
   header: {
+    backgroundColor: C.headerBg,
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 20,
-    paddingTop: 4,
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 16,
+  },
+  headerTextCol: {
+    flex: 1,
+    paddingRight: 12,
   },
   greetingText: {
-    fontSize: 14,
-    color: C.textSecondary,
-    fontWeight: '500',
-  },
-  usernameText: {
-    fontSize: 22,
+    fontSize: 24,
+    fontWeight: '800',
     color: C.textPrimary,
-    fontWeight: '700',
-    textTransform: 'capitalize',
+    letterSpacing: -0.4,
   },
-  headerRight: {
+  subtitleText: {
+    fontSize: 15,
+    fontWeight: '500',
+    color: '#2A2A35',
+    marginTop: 4,
+  },
+  avatarWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tierPill: {
+    backgroundColor: '#E5D8F8',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    marginBottom: -8,
+    zIndex: 2,
+  },
+  tierPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: C.purpleText,
+  },
+  avatarCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#D6C4F2',
+    borderWidth: 2,
+    borderColor: C.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarLetter: {
+    fontSize: 22,
+    fontWeight: '800',
+    color: C.purpleText,
+  },
+  countPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    backgroundColor: C.white,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    marginTop: -10,
+    gap: 4,
+    elevation: 3,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.12,
+    shadowRadius: 3,
   },
-  statusDot: {
+  countNumber: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: C.textPrimary,
+  },
+  countDot: {
     width: 10,
     height: 10,
     borderRadius: 5,
   },
-  avatarBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: C.accentDark,
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingBottom: 24,
+  },
+  searchBanner: {
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 22,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
+  },
+  searchPill: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: C.accent,
+    backgroundColor: C.white,
+    borderRadius: 999,
+    height: 50,
+    paddingHorizontal: 18,
+    elevation: 3,
+    shadowColor: '#2D1458',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
   },
-  avatarText: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: C.white,
+  searchIcon: {
+    fontSize: 17,
+    marginRight: 10,
   },
-
-  /* ── Status card ── */
+  searchInput: {
+    flex: 1,
+    fontSize: 14.5,
+    color: C.textPrimary,
+    paddingVertical: 0,
+  },
   statusCard: {
-    backgroundColor: C.card,
+    marginHorizontal: 16,
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#F8F7FC',
     borderWidth: 1,
     borderColor: C.border,
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 16,
   },
   statusRow: {
     flexDirection: 'row',
     gap: 8,
-    flexWrap: 'wrap',
   },
-  pill: {
+  statusPill: {
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 20,
+    borderRadius: 999,
   },
-  pillGreen: { backgroundColor: '#0D3320' },
-  pillRed:   { backgroundColor: '#3A0E0E' },
-  pillYellow:{ backgroundColor: '#3A2E0E' },
-  pillText: {
+  statusPillText: {
     fontSize: 12,
     fontWeight: '600',
+  },
+  bentoRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 16,
+    marginTop: 18,
+    gap: 12,
+  },
+  bentoCard: {
+    flex: 1,
+    borderRadius: 16,
+    padding: 16,
+    minHeight: 132,
+    justifyContent: 'space-between',
+  },
+  bentoTitle: {
+    fontSize: 16,
+    fontWeight: '700',
     color: C.textPrimary,
   },
-  statusHint: {
-    fontSize: 11,
-    color: C.textMuted,
-    marginTop: 6,
-    fontStyle: 'italic',
+  bentoSub: {
+    fontSize: 12,
+    color: C.textSecondary,
+    marginTop: 4,
+    lineHeight: 16,
   },
-
-  /* ── Hero banner ── */
-  heroBanner: {
-    backgroundColor: C.accentDark,
-    borderRadius: 18,
-    padding: 20,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 24,
-    shadowColor: C.accent,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 14,
-    elevation: 7,
+  bentoGraphicWrap: {
+    alignItems: 'flex-end',
+    marginTop: 10,
   },
-  heroLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-  },
-  scanFrameIcon: {
-    width: 54,
-    height: 54,
-    borderRadius: 14,
-    backgroundColor: 'rgba(0,0,0,0.25)',
-    alignItems: 'center',
+  miniScanFrame: {
+    width: 44,
+    height: 36,
     justifyContent: 'center',
-    position: 'relative',
+    alignItems: 'center',
   },
-  scanEmoji: {
-    fontSize: 26,
-  },
-  scanCorner: {
+  mCorner: {
     position: 'absolute',
     width: 10,
     height: 10,
-    borderColor: C.accent,
+    borderColor: '#7B46C1',
   },
-  scanTL: { top: 5, left: 5, borderTopWidth: 2, borderLeftWidth: 2, borderTopLeftRadius: 3 },
-  scanTR: { top: 5, right: 5, borderTopWidth: 2, borderRightWidth: 2, borderTopRightRadius: 3 },
-  scanBL: { bottom: 5, left: 5, borderBottomWidth: 2, borderLeftWidth: 2, borderBottomLeftRadius: 3 },
-  scanBR: { bottom: 5, right: 5, borderBottomWidth: 2, borderRightWidth: 2, borderBottomRightRadius: 3 },
-  heroTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: C.white,
+  mTL: { top: 0, left: 0, borderTopWidth: 2.5, borderLeftWidth: 2.5, borderTopLeftRadius: 3 },
+  mTR: { top: 0, right: 0, borderTopWidth: 2.5, borderRightWidth: 2.5, borderTopRightRadius: 3 },
+  mBL: { bottom: 0, left: 0, borderBottomWidth: 2.5, borderLeftWidth: 2.5, borderBottomLeftRadius: 3 },
+  mBR: { bottom: 0, right: 0, borderBottomWidth: 2.5, borderRightWidth: 2.5, borderBottomRightRadius: 3 },
+  miniBars: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2.5,
   },
-  heroSub: {
-    fontSize: 13,
-    color: 'rgba(255,255,255,0.75)',
-    marginTop: 2,
+  mBar: {
+    width: 1.8,
+    height: 18,
+    backgroundColor: '#7B46C1',
+    borderRadius: 1,
   },
-  heroArrow: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(0,0,0,0.2)',
+  aiGiftBadge: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: '#EFE4FF',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  heroArrowText: {
-    fontSize: 24,
-    color: C.white,
-    lineHeight: 30,
+  catIconWrap: {
+    marginBottom: 6,
   },
-
-  /* ── Sections ── */
-  sectionLabel: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: C.textMuted,
-    letterSpacing: 1.5,
-    marginBottom: 12,
+  aiGiftEmoji: {
+    fontSize: 22,
+  },
+  catRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 16,
+    marginTop: 14,
+    gap: 10,
+  },
+  catTile: {
+    flex: 1,
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  catEmoji: {
+    fontSize: 22,
+    marginBottom: 4,
+  },
+  catLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: C.textPrimary,
+    textAlign: 'center',
   },
   sectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    paddingHorizontal: 16,
+    marginTop: 24,
     marginBottom: 12,
   },
-  viewAllText: {
-    fontSize: 13,
-    color: C.accent,
-    fontWeight: '600',
-  },
-
-  /* ── Feature cards ── */
-  featureRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 28,
-  },
-  featureCard: {
-    flex: 1,
-    backgroundColor: C.card,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: C.border,
-    padding: 14,
-    alignItems: 'center',
-    gap: 8,
-  },
-  featureIcon: {
-    fontSize: 26,
-  },
-  featureTitle: {
-    fontSize: 12,
-    fontWeight: '700',
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: '800',
     color: C.textPrimary,
-    textAlign: 'center',
-    lineHeight: 17,
+    letterSpacing: -0.3,
   },
-
-  /* ── Empty scans ── */
-  emptyScansCard: {
-    backgroundColor: C.card,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: C.border,
-    padding: 28,
-    alignItems: 'center',
-    marginBottom: 28,
-  },
-  emptyIcon: {
-    fontSize: 40,
-    marginBottom: 10,
-  },
-  emptyTitle: {
-    fontSize: 17,
-    fontWeight: '700',
-    color: C.textPrimary,
-    marginBottom: 6,
-  },
-  emptyBody: {
-    fontSize: 13,
-    color: C.textSecondary,
-    textAlign: 'center',
-    lineHeight: 19,
-    marginBottom: 20,
-  },
-  emptyBtn: {
-    backgroundColor: C.accentDark,
-    paddingHorizontal: 22,
-    paddingVertical: 12,
-    borderRadius: 10,
-  },
-  emptyBtnText: {
+  viewAll: {
     fontSize: 14,
     fontWeight: '700',
-    color: C.white,
+    color: C.purpleText,
   },
-
-  /* ── AI card ── */
-  aiCard: {
-    backgroundColor: C.cardAlt,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: C.borderBright,
-    padding: 18,
-    marginBottom: 20,
-  },
-  aiCardTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  carouselContainer: {
+    paddingHorizontal: 16,
     gap: 12,
-    marginBottom: 14,
   },
-  aiIconBadge: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: '#0D3320',
+  productCard: {
+    width: 128,
+  },
+  productImageBox: {
+    width: 128,
+    height: 128,
+    borderRadius: 16,
+    backgroundColor: C.white,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 5,
+    marginBottom: 8,
+  },
+  productArtCircle: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  aiIconText: {
-    fontSize: 22,
+  productEmoji: {
+    fontSize: 36,
   },
-  aiCardTitle: {
-    fontSize: 16,
+  scoreBadge: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  scoreBadgeText: {
+    color: C.white,
+    fontSize: 12,
     fontWeight: '700',
+  },
+  productName: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: C.textPrimary,
+    lineHeight: 17,
+  },
+  productSize: {
+    fontSize: 12,
+    color: C.textMuted,
+    marginTop: 3,
+  },
+  profileOverviewCard: {
+    marginHorizontal: 16,
+    marginTop: 16,
+    backgroundColor: '#F8F6FC',
+    borderRadius: 16,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#E8E2F4',
+  },
+  profileOverviewHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  profileOverviewTitle: {
+    fontSize: 15,
+    fontWeight: '800',
     color: C.textPrimary,
   },
-  aiCardSub: {
+  profileOverviewSub: {
     fontSize: 12,
     color: C.textSecondary,
     marginTop: 2,
-    lineHeight: 16,
   },
-  aiArrow: {
-    fontSize: 24,
-    color: C.accent,
+  editPrefsBtn: {
+    backgroundColor: '#EFE8FA',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
   },
-  aiChipRow: {
+  editPrefsBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: C.purpleText,
+  },
+  prefGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
   },
-  aiChip: {
-    backgroundColor: '#0D3320',
+  prefPill: {
+    width: '48%',
+    backgroundColor: C.white,
+    borderRadius: 12,
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 20,
+    paddingVertical: 8,
     borderWidth: 1,
     borderColor: C.border,
   },
-  aiChipText: {
-    fontSize: 12,
-    color: C.accentMuted,
-    fontWeight: '500',
-  },
-
-  /* ── Info strip ── */
-  infoStrip: {
-    backgroundColor: '#101E14',
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 24,
-    borderWidth: 1,
-    borderColor: C.border,
-  },
-  infoStripText: {
-    fontSize: 12,
+  prefPillLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
     color: C.textMuted,
-    lineHeight: 18,
+    textTransform: 'uppercase',
   },
-
-  /* ── Sign Out ── */
-  signOutBtn: {
-    alignSelf: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 24,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: C.border,
+  prefPillValue: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: C.textPrimary,
+    marginTop: 2,
   },
-  signOutText: {
-    fontSize: 14,
-    color: C.textMuted,
-    fontWeight: '600',
+  setupBannerBtn: {
+    backgroundColor: C.purpleDark,
+    borderRadius: 12,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  setupBannerBtnText: {
+    color: C.white,
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

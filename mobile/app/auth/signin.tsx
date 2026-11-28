@@ -27,13 +27,15 @@ import {
   SafeAreaView,
   Alert,
   StatusBar,
-  Linking,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
+import { GoogleLogo } from '../../src/components/NutriIcons';
 import * as AuthSession from 'expo-auth-session';
 import * as Google from 'expo-auth-session/providers/google';
 import { useAuth } from '../../src/context/AuthContextProvider';
+import { hasCompletedOnboarding } from '../../src/services/apiClient';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Required for Expo managed Google OAuth to complete the browser session
 WebBrowser.maybeCompleteAuthSession();
@@ -71,68 +73,19 @@ export default function SignInScreen() {
     redirectUri,
   });
 
-  // Direct incoming deep-link listener to capture OAuth redirect
-  useEffect(() => {
-    const processOAuthUrl = async (url: string) => {
-      if (!url || !url.includes('oauthredirect')) return;
-      if (handledAuthRef.current) return;
-
-      const codeMatch = url.match(/[?&]code=([^&#]*)/);
-      const errorMatch = url.match(/[?&]error=([^&#]*)/);
-
-      if (errorMatch) {
-        setGoogleLoading(false);
-        setError('Google Sign-In was cancelled or denied.');
-        return;
-      }
-
-      if (codeMatch && request) {
-        handledAuthRef.current = true;
-        setGoogleLoading(true);
-        try {
-          const code = decodeURIComponent(codeMatch[1]);
-          const tokenResult = await AuthSession.exchangeCodeAsync(
-            {
-              clientId: GOOGLE_WEB_CLIENT_ID,
-              code,
-              redirectUri: request.redirectUri,
-              extraParams: request.codeVerifier ? { code_verifier: request.codeVerifier } : {},
-            },
-            Google.discovery
-          );
-          await handleGoogleSuccess(tokenResult);
-        } catch {
-          handledAuthRef.current = false;
-          setGoogleLoading(false);
-          setError('Google authentication failed. Please try again.');
-        }
-      }
-    };
-
-    const sub = Linking.addEventListener('url', (event) => {
-      processOAuthUrl(event.url);
-    });
-
-    Linking.getInitialURL().then((initialUrl) => {
-      if (initialUrl) processOAuthUrl(initialUrl);
-    });
-
-    return () => {
-      sub.remove();
-    };
-  }, [request]);
-
-  // Handle Google OAuth response from hook
+  // Handle Google OAuth response from Google.useAuthRequest (which handles PKCE code exchange)
   useEffect(() => {
     if (response?.type === 'success') {
-      if (!handledAuthRef.current) {
+      const auth = response.authentication;
+      const params = (response as any).params;
+      if ((auth?.accessToken || auth?.idToken || params?.access_token || params?.id_token) && !handledAuthRef.current) {
         handledAuthRef.current = true;
-        handleGoogleSuccess(response.authentication || (response as any).params);
+        handleGoogleSuccess(auth || params);
       }
     } else if (response?.type === 'error') {
       setGoogleLoading(false);
       setError('Google Sign-In failed. Please try again.');
-    } else if (response?.type === 'dismiss') {
+    } else if (response?.type === 'dismiss' || response?.type === 'cancel') {
       setGoogleLoading(false);
     }
   }, [response]);
@@ -173,7 +126,9 @@ export default function SignInScreen() {
 
       setGoogleLoading(false);
       if (res.success) {
-        router.replace('/(tabs)');
+        const storedTok = await AsyncStorage.getItem('@nutrilens_auth_token');
+        const done = await hasCompletedOnboarding(email, storedTok);
+        router.replace(done ? '/(tabs)' : '/onboarding/survey');
       } else {
         handledAuthRef.current = false;
         setError(res.error || 'Google Sign-In failed.');
@@ -218,7 +173,13 @@ export default function SignInScreen() {
 
     setLoading(false);
     if (result.success) {
-      router.replace('/(tabs)');
+      if (mode === 'signup') {
+        router.replace('/onboarding/survey');
+      } else {
+        const storedTok = await AsyncStorage.getItem('@nutrilens_auth_token');
+        const done = await hasCompletedOnboarding(email.trim(), storedTok);
+        router.replace(done ? '/(tabs)' : '/onboarding/survey');
+      }
     } else {
       setError(result.error || 'Connection failed. Make sure the backend is running.');
     }
@@ -389,7 +350,7 @@ export default function SignInScreen() {
                 ? <ActivityIndicator size="small" color="#237A45" />
                 : (
                   <>
-                    <Text style={styles.googleG}>G</Text>
+                    <GoogleLogo size={20} />
                     <Text style={styles.socialBtnText}>Google</Text>
                   </>
                 )
@@ -410,8 +371,8 @@ export default function SignInScreen() {
           {/* Google setup hint when no client ID is set */}
           {!GOOGLE_WEB_CLIENT_ID && (
             <Text style={styles.googleHint}>
-              💡 Google Sign-In needs a free Google Cloud OAuth Client ID.{'\n'}
-              Tap "G Google" for setup instructions.
+              Google Sign-In needs a Google Cloud OAuth Client ID.{'\n'}
+              Tap "Google" for setup instructions.
             </Text>
           )}
 

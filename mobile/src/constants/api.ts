@@ -32,6 +32,7 @@ export const API_ENDPOINTS = {
   HEALTH: `${API_BASE_URL}/health`,
   API_V1_HEALTH: `${API_BASE_URL}/api/v1/health`,
   SCAN: `${API_BASE_URL}/api/v1/products/barcode`,
+  PRODUCTS_SEARCH: `${API_BASE_URL}/api/v1/products/search`,
   NUTRITION_SCORE: `${API_BASE_URL}/api/v1/nutrition/score`,
   PARSE_TEXT: `${API_BASE_URL}/api/v1/nutrition/parse-text`,
   OCR_IMAGE: `${API_BASE_URL}/api/v1/nutrition/ocr-image`,
@@ -43,4 +44,6 @@ export const API_ENDPOINTS = {
   AUTH_GOOGLE: `${API_BASE_URL}/api/v1/auth/google`,
   AUTH_ME: `${API_BASE_URL}/api/v1/auth/me`,
   HISTORY: `${API_BASE_URL}/api/v1/history`,
+  NUTRITION_PROFILE: `${API_BASE_URL}/api/v1/nutrition-profile`,
+  NUTRITION_PROFILE_STATUS: `${API_BASE_URL}/api/v1/nutrition-profile/status`,
 };

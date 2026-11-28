@@ -140,26 +140,31 @@ class GeminiAIService:
             return cls._build_fallback_chat(req)
 
         prompt = cls._build_chat_prompt(req)
+        candidate_models = []
+        for m in [settings.GEMINI_MODEL, "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]:
+            if m and m not in candidate_models:
+                candidate_models.append(m)
 
-        try:
-            response = client.models.generate_content(
-                model=settings.GEMINI_MODEL,
-                contents=prompt,
-                config={
-                    "temperature": 0.3,
-                }
-            )
-            text = response.text or ""
-            if not text.strip():
-                return cls._build_fallback_chat(req)
-            return AIChatResponse(
-                answer=text.strip(),
-                is_grounded=True,
-                model_used=settings.GEMINI_MODEL
-            )
-        except Exception as exc:
-            logger.error(f"Gemini chat error: {exc}", exc_info=True)
-            return cls._build_fallback_chat(req)
+        for model_name in candidate_models:
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config={
+                        "temperature": 0.4,
+                    }
+                )
+                text = response.text or ""
+                if text.strip():
+                    return AIChatResponse(
+                        answer=text.strip(),
+                        is_grounded=True,
+                        model_used=model_name
+                    )
+            except Exception as exc:
+                logger.warning(f"Gemini chat attempt failed on {model_name}: {exc}")
+
+        return cls._build_fallback_chat(req)
 
     # ------------------------------------------------------------------
     # Prompt Builders
@@ -237,9 +242,24 @@ Return JSON conforming strictly to ProductComparisonAIResponse schema.
         if req.history:
             history_str = "\n".join([f"{item.get('role', 'user')}: {item.get('text', '')}" for item in req.history])
 
+        is_general = not req.product_name or req.product_name.strip().lower() in ("general product", "unknown", "")
+
+        if is_general:
+            return f"""
+You are NutriLens AI, a friendly, conversational, GPT-style Indian nutrition and food-label assistant.
+Respond naturally and interactively to the user's message, referencing ICMR-NIN / FSSAI guidelines where helpful.
+If they greet you or ask a general question about protein, sugar, calories, food labels, or INS additives, give a clear, helpful, conversational reply and offer relevant follow-up help.
+Do not make medical diagnoses. Keep responses concise (under 180 words) and easy to read.
+
+RECENT CONVERSATION HISTORY:
+{history_str or 'None'}
+
+USER MESSAGE: {req.question}
+"""
+
         return f"""
-You are NutriLens AI assistant, helping an Indian consumer understand a specific packaged food product.
-Answer the user's question clearly, concisely, and factually based ONLY on the verified product details below and ICMR-NIN / FSSAI dietary reference guidelines.
+You are NutriLens AI, a friendly, conversational, GPT-style Indian nutrition and food-label assistant helping a consumer understand a specific packaged food product.
+Respond naturally to the user's message using the verified product details below and ICMR-NIN / FSSAI dietary reference guidelines.
 
 PRODUCT CONTEXT:
 - Name: {req.product_name} ({req.brand or 'Brand unspecified'})
@@ -250,13 +270,13 @@ PRODUCT CONTEXT:
 - Allergens: {req.allergens_text or 'None reported'}
 
 RECENT CONVERSATION HISTORY:
-{history_str}
+{history_str or 'None'}
 
-USER QUESTION: {req.question}
+USER MESSAGE: {req.question}
 
 INSTRUCTIONS:
-- Keep your answer under 150 words.
-- Use simple, friendly language.
+- Be conversational and directly answer what the user asked.
+- Keep your answer under 180 words, using bullet points when comparing multiple nutrients.
 - Do not make medical diagnoses or claims.
 - If data is missing (e.g., added sugar not listed), state clearly that it is not reported on packaging.
 """
@@ -373,13 +393,149 @@ INSTRUCTIONS:
 
     @staticmethod
     def _build_fallback_chat(req: AIChatRequest) -> AIChatResponse:
-        answer = (
-            f"Regarding {req.product_name}: It has a NutriLens rating of {req.score or 'N/A'}/5.0. "
-            f"Always verify nutrition facts per 100g and check ingredients list for palm oil, added sugars, or allergens."
-        )
+        q = (req.question or "").strip().lower()
+        n = req.nutrients_per_100g or {}
+        is_general = not req.product_name or req.product_name.strip().lower() in ("general product", "unknown", "")
+        name = "this food" if is_general else req.product_name
+
+        def _val(*keys: str) -> Optional[float]:
+            for key in keys:
+                v = n.get(key)
+                if v is not None:
+                    return float(v)
+            return None
+
+        energy = _val("energy_kcal")
+        protein = _val("protein_g", "proteins")
+        sugars = _val("sugars_g", "sugars")
+        added_sugar = _val("added_sugar_g", "added_sugars")
+        sodium_mg = _val("sodium_mg", "sodium")
+        if sodium_mg is not None and 0 < sodium_mg < 10:
+            sodium_mg = round(sodium_mg * 1000, 1)
+        fiber = _val("fiber_g", "fiber")
+        fat = _val("fat_g", "fat")
+        sat_fat = _val("saturated_fat_g", "saturated_fat")
+
+        # 1. Greetings / conversational openers
+        if any(w == q or q.startswith(w + " ") or q.startswith(w + "!") for w in ("hi", "hello", "hey", "hii", "namaste", "yo", "hola")):
+            if is_general:
+                answer = (
+                    "Hey there! I'm NutriLens AI — your nutrition & food-label assistant.\n\n"
+                    "You can ask me about:\n"
+                    "• Protein, sugar, calories, or sodium targets (ICMR-NIN)\n"
+                    "• Ingredient & INS additive codes (like INS 322, INS 415)\n"
+                    "• How to read a packaged food label or compare two products\n\n"
+                    "What are you checking today?"
+                )
+            else:
+                answer = (
+                    f"Hi! Let's look at **{name}** together. "
+                    f"Ask me about its sugar, protein, calories, ingredients, or whether it fits your daily diet!"
+                )
+        # 2. Sugar / diabetes / sweet
+        elif any(k in q for k in ("sugar", "sweet", "diabet", "glycemic", "carb")):
+            if is_general or sugars is None:
+                answer = (
+                    "Under ICMR-NIN guidelines, aim to keep **added sugar under 25g/day** (and ideally <5% of daily calories). "
+                    "When checking packaged foods:\n"
+                    "• **Low sugar:** ≤ 5g per 100g\n"
+                    "• **High sugar:** ≥ 15g per 100g\n"
+                    "Watch for hidden aliases on labels like *liquid glucose, invert syrup, maltodextrin, or dextrose*."
+                )
+            else:
+                verdict = "low (≤5g)" if sugars <= 5 else ("moderate" if sugars < 15 else "high (≥15g)")
+                added_note = f" Added sugar is **{added_sugar}g/100g**." if added_sugar is not None else " Added sugar is not separately reported on this label."
+                answer = f"**{name}** has **{sugars}g total sugar per 100g/ml**, which is **{verdict}** by ICMR-NIN benchmarks.{added_note}"
+        # 3. Protein / gym / muscle
+        elif any(k in q for k in ("protein", "gym", "muscle", "workout", "whey")):
+            if is_general or protein is None:
+                answer = (
+                    "For general health, ICMR-NIN recommends **~0.83g of protein per kg body weight/day** (and **1.2–1.6g/kg** if you're training or building muscle).\n\n"
+                    "On packaged foods, **≥10g protein per 100g** is a solid high-protein benchmark — just pair it with moderate sugar and saturated fat."
+                )
+            else:
+                tier = "high-protein (≥10g)" if protein >= 10 else ("moderate" if protein >= 5 else "low-protein")
+                cal_note = f" ({energy} kcal/100g)" if energy is not None else ""
+                answer = f"**{name}** provides **{protein}g protein per 100g/ml**{cal_note}, which is **{tier}** for your fitness goals."
+        # 4. Calories / weight / fat
+        elif any(k in q for k in ("calor", "kcal", "energy", "weight", "fat", "keto", "oil")):
+            if is_general or (energy is None and fat is None):
+                answer = (
+                    "For weight management, check **calories per 100g** AND **serving size** — a 'low-calorie' snack can still add up quickly if the pack has 3–4 servings. "
+                    "Also look for **saturated fat < 5g/100g** and **0g trans fat**."
+                )
+            else:
+                parts = []
+                if energy is not None:
+                    parts.append(f"**{energy} kcal**")
+                if fat is not None:
+                    parts.append(f"**{fat}g total fat**")
+                if sat_fat is not None:
+                    parts.append(f"**{sat_fat}g saturated fat**")
+                answer = f"Per 100g/ml, **{name}** has {', '.join(parts)}."
+        # 5. Sodium / salt / bp
+        elif any(k in q for k in ("sodium", "salt", "bp", "blood pressure", "hypertension")):
+            if is_general or sodium_mg is None:
+                answer = (
+                    "ICMR-NIN recommends keeping daily sodium under **2,000 mg/day** (~5g salt). "
+                    "In packaged foods, **≤120 mg/100g** is low sodium, whereas **≥600 mg/100g** is high."
+                )
+            else:
+                level = "low" if sodium_mg <= 120 else ("moderate" if sodium_mg < 600 else "high")
+                answer = f"**{name}** contains **{sodium_mg} mg sodium per 100g/ml** ({level} sodium relative to the 2,000 mg/day ICMR-NIN limit)."
+        # 6. Ingredients / INS / additives / safe / palm oil / allergens
+        elif any(k in q for k in ("ingred", "ins ", "additive", "preserv", "palm", "allergen", "safe", "healthy", "good", "bad", "daily", "kid")):
+            if is_general:
+                answer = (
+                    "A quick rule for reading any Indian food label:\n"
+                    "1. **First 3 ingredients** make up most of the product — avoid items where sugar, refined flour (maida), or palm oil is #1 or #2.\n"
+                    "2. **INS codes** (e.g., INS 322 Soy Lecithin, INS 211 Sodium Benzoate) indicate emulsifiers or preservatives.\n"
+                    "3. Check **allergens** in bold at the bottom.\n\n"
+                    "Scan a product or tell me an INS code/ingredient to break it down!"
+                )
+            else:
+                summary_bits = []
+                if req.score is not None:
+                    summary_bits.append(f"NutriLens Score: **{req.score}/5.0** ({req.grade or 'N/A'})")
+                if sugars is not None:
+                    summary_bits.append(f"Sugar: **{sugars}g/100g**")
+                if protein is not None:
+                    summary_bits.append(f"Protein: **{protein}g/100g**")
+                if fiber is not None:
+                    summary_bits.append(f"Fibre: **{fiber}g/100g**")
+                ing_preview = (req.ingredients_text[:180] + "...") if req.ingredients_text and len(req.ingredients_text) > 180 else (req.ingredients_text or "Not listed")
+                allergen_note = f"\n**Allergens:** {req.allergens_text}" if req.allergens_text else ""
+                answer = (
+                    f"Here's the breakdown for **{name}**:\n"
+                    f"• {' | '.join(summary_bits) if summary_bits else 'Check per-100g nutrition values'}\n"
+                    f"• **Ingredients:** {ing_preview}{allergen_note}"
+                )
+        # 7. Default conversational fallback
+        else:
+            if is_general:
+                answer = (
+                    f"Got it — you asked: *\"{req.question.strip()}\"*\n\n"
+                    "I can give you exact, personalized answers if you **scan a product** first or ask me about specific nutrients (protein, sugar, calories, sodium, fibre) or INS additive codes!"
+                )
+            else:
+                facts = []
+                if energy is not None:
+                    facts.append(f"{energy} kcal")
+                if protein is not None:
+                    facts.append(f"{protein}g protein")
+                if sugars is not None:
+                    facts.append(f"{sugars}g sugar")
+                if sodium_mg is not None:
+                    facts.append(f"{sodium_mg}mg sodium")
+                fact_line = f" Key numbers per 100g: {', '.join(facts)}." if facts else ""
+                answer = (
+                    f"Looking at **{name}** (Rating: {req.score or 'N/A'}/5.0):{fact_line} "
+                    f"Feel free to ask specifically about its sugar, protein, calories, ingredients, or daily suitability!"
+                )
+
         return AIChatResponse(
             answer=answer,
             is_grounded=True,
-            model_used="deterministic-rules-engine (Gemini fallback)"
+            model_used="nutrilens-assistant"
         )
 

@@ -17,19 +17,59 @@ import {
   fetchProductByBarcode,
   calculateNutritionScore,
   fetchAIExplanation,
+  saveScanHistory,
+  fetchNutritionProfile,
+  NutritionProfilePayload,
 } from '../../src/services/apiClient';
+import {
+  getTopTwoHighlights,
+  calculatePersonalizedMatchScore,
+} from '../../src/services/personalizationEngine';
+import { useAuth } from '../../src/context/AuthContextProvider';
+import { LeafIcon, CheckCircleIcon } from '../../src/components/NutriIcons';
+
+const formatSourceLabel = (source?: string | null): string => {
+  if (!source) return 'Verified Database';
+  if (source.includes('govt_verified')) return 'Govt Verified (ICMR-NIN / FSSAI)';
+  if (source.includes('usda')) return 'USDA FoodData Central (Govt)';
+  if (source.includes('open_food_facts')) return 'Open Food Facts (Verified)';
+  return source.replace(/_/g, ' ');
+};
 
 export default function ProductAnalysisScreen() {
   const router = useRouter();
+  const { token, user } = useAuth();
   const params = useLocalSearchParams<{ productJson?: string; barcode?: string }>();
   const [product, setProduct] = useState<Product | null>(null);
   const [scoreData, setScoreData] = useState<NutritionScoreResult | null>(null);
   const [aiData, setAiData] = useState<ProductAIExplanation | null>(null);
+  const [nutritionProfile, setNutritionProfile] = useState<NutritionProfilePayload | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [scoreLoading, setScoreLoading] = useState<boolean>(false);
   const [aiLoading, setAiLoading] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const fallback = (user?.nutritional_preferences as any)?.survey_answers;
+    if (token && !token.startsWith('demo_token_')) {
+      fetchNutritionProfile(token).then((res) => {
+        if (res.success && res.data) {
+          setNutritionProfile({
+            primary_goal: res.data.primary_goal,
+            food_priority: res.data.food_priority,
+            nutritional_focus: res.data.nutritional_focus,
+            sugar_importance: res.data.sugar_importance,
+            activity_level: res.data.activity_level,
+          });
+        } else if (fallback) {
+          setNutritionProfile(fallback);
+        }
+      });
+    } else if (fallback) {
+      setNutritionProfile(fallback);
+    }
+  }, [token, user]);
 
   useEffect(() => {
     if (params.productJson) {
@@ -71,6 +111,21 @@ export default function ProductAnalysisScreen() {
       setScoreData(scoreRes.data);
       currentScore = scoreRes.data.score;
       currentGrade = scoreRes.data.grade;
+    }
+
+    if (token && !token.startsWith('demo_token_')) {
+      saveScanHistory(
+        {
+          barcode: prod.barcode,
+          product_name: prod.product_name || undefined,
+          brand: prod.brand || undefined,
+          image_url: prod.image_url || undefined,
+          nutrition_score: currentScore ?? undefined,
+          nutrition_grade: currentGrade ?? undefined,
+          scan_source: 'barcode',
+        },
+        token
+      ).catch(() => {});
     }
 
     // Now request Gemini AI Explanation grounded in verified facts and official score
@@ -120,10 +175,12 @@ export default function ProductAnalysisScreen() {
   }
 
   const { nutrients_per_100g: n } = product;
+  const highlights = getTopTwoHighlights(n, nutritionProfile);
+  const matchResult = calculatePersonalizedMatchScore(n, nutritionProfile);
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
-      {/* Product Summary Card */}
+      {/* 1. Product Summary Card */}
       <View style={styles.card}>
         <View style={styles.productRow}>
           {product.image_url ? (
@@ -134,7 +191,7 @@ export default function ProductAnalysisScreen() {
             />
           ) : (
             <View style={styles.imagePlaceholder}>
-              <Text style={styles.imagePlaceholderEmoji}>🥫</Text>
+              <LeafIcon size={28} color="#5E359B" />
             </View>
           )}
 
@@ -150,20 +207,121 @@ export default function ProductAnalysisScreen() {
           </View>
         </View>
 
-        {/* Source & Cache Badge */}
+        {/* Source & Database Badge */}
         <View style={styles.badgeRow}>
           <View style={styles.sourceBadge}>
-            <Text style={styles.sourceBadgeText}>Source: {product.source}</Text>
+            <Text style={styles.sourceBadgeText}>✓ {formatSourceLabel(product.source)}</Text>
           </View>
           {product.cached && (
-            <View style={styles.cachedBadge}>
-              <Text style={styles.cachedBadgeText}>⚡ Cached in PostgreSQL</Text>
+            <View style={[styles.cachedBadge, { flexDirection: 'row', alignItems: 'center', gap: 4 }]}>
+              <CheckCircleIcon size={12} color="#185C35" />
+              <Text style={styles.cachedBadgeText}>Verified in Database</Text>
             </View>
           )}
         </View>
       </View>
 
-      {/* Deterministic Nutritional Score (0.0 to 5.0) */}
+      {/* 2. Personalized Match Score (Out of 10) */}
+      <View style={styles.matchCard}>
+        <View style={styles.matchHeaderRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.matchEyebrow}>PERSONALIZED MATCH SCORE</Text>
+            <Text style={styles.matchGoalText}>
+              {nutritionProfile
+                ? `Tailored for ${nutritionProfile.primary_goal}`
+                : 'General Wellness Profile'}
+            </Text>
+          </View>
+          <View style={[styles.matchScorePill, { backgroundColor: matchResult.color }]}>
+            <Text style={styles.matchScoreNum}>{matchResult.score.toFixed(1)}</Text>
+            <Text style={styles.matchScoreMax}>/10</Text>
+          </View>
+        </View>
+        <Text style={styles.matchExplanation}>{matchResult.explanation}</Text>
+        <Text style={styles.matchDisclaimer}>{matchResult.disclaimer}</Text>
+      </View>
+
+      {/* 3. Two Prominent Personalized Nutrient Highlights */}
+      {highlights.length > 0 && (
+        <View style={styles.highlightsSection}>
+          <Text style={styles.highlightsHeading}>Your Key Priorities</Text>
+          <View style={styles.highlightsRow}>
+            {highlights.map((h) => (
+              <View
+                key={h.key}
+                style={[
+                  styles.highlightCard,
+                  { backgroundColor: h.bg, borderColor: h.border },
+                ]}
+              >
+                <Text style={[styles.highlightLabel, { color: h.accent }]}>
+                  {h.icon} {h.label}
+                </Text>
+                <View style={styles.highlightValueRow}>
+                  <Text style={[styles.highlightValue, { color: h.accent }]}>
+                    {h.valueDisplay}
+                  </Text>
+                  <Text style={[styles.highlightUnit, { color: h.accent }]}> {h.unit}</Text>
+                </View>
+                <Text style={styles.highlightBasis}>{h.basis}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
+
+      {/* 4. Complete Nutritional Breakdown (Per 100g / 100ml) */}
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>Nutritional Facts (Per 100g / 100ml)</Text>
+        <Text style={styles.sectionSubtitle}>
+          Complete verified breakdown (including your highlighted priorities)
+        </Text>
+
+        <View style={styles.table}>
+          <NutrientRow label="Energy / Calories" value={n.energy_kcal} unit="kcal" />
+          <NutrientRow label="Protein" value={n.proteins} unit="g" />
+          <NutrientRow label="Total Carbohydrates" value={n.carbohydrates} unit="g" />
+          <NutrientRow label="Total Sugar" value={n.sugars} unit="g" />
+          {n.added_sugars !== null && n.added_sugars !== undefined && (
+            <NutrientRow label="Added Sugar" value={n.added_sugars} unit="g" />
+          )}
+          <NutrientRow label="Total Fat" value={n.fat} unit="g" />
+          <NutrientRow label="Saturated Fat" value={n.saturated_fat} unit="g" />
+          {n.trans_fat !== null && n.trans_fat !== undefined && (
+            <NutrientRow label="Trans Fat" value={n.trans_fat} unit="g" />
+          )}
+          <NutrientRow label="Dietary Fibre" value={n.fiber} unit="g" />
+          <NutrientRow label="Salt" value={n.salt} unit="g" />
+          <NutrientRow
+            label="Sodium"
+            value={
+              n.sodium !== null && n.sodium !== undefined
+                ? n.sodium < 10
+                  ? Math.round(n.sodium * 1000)
+                  : Math.round(n.sodium)
+                : null
+            }
+            unit="mg"
+          />
+        </View>
+      </View>
+
+      {/* 5. Ingredients & Allergens */}
+      {product.ingredients_text ? (
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Ingredients List</Text>
+          <Text style={styles.ingredientsBody}>{product.ingredients_text}</Text>
+        </View>
+      ) : null}
+
+      {product.allergens_text ? (
+        <View style={styles.allergenCard}>
+          <Text style={styles.allergenTitle}>⚠️ Allergens Noted</Text>
+          <Text style={styles.allergenBody}>{product.allergens_text}</Text>
+        </View>
+      ) : null}
+
+      {/* 6. Objective Nutritional Score (0.0 to 5.0) — Unchanged Official Rating */}
       <View style={styles.card}>
         <View style={styles.scoreHeaderRow}>
           <View>
@@ -315,41 +473,7 @@ export default function ProductAnalysisScreen() {
         ) : null}
       </View>
 
-      {/* Verified Nutritional Facts Table (Per 100g / 100ml) */}
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>Nutritional Facts (Per 100g / 100ml)</Text>
-        <Text style={styles.sectionSubtitle}>
-          Normalized comparison basis
-        </Text>
-
-        <View style={styles.table}>
-          <NutrientRow label="Energy / Calories" value={n.energy_kcal} unit="kcal" />
-          <NutrientRow label="Total Fat" value={n.fat} unit="g" />
-          <NutrientRow label="Saturated Fat" value={n.saturated_fat} unit="g" />
-          <NutrientRow label="Total Carbohydrates" value={n.carbohydrates} unit="g" />
-          <NutrientRow label="Sugars" value={n.sugars} unit="g" />
-          <NutrientRow label="Dietary Fiber" value={n.fiber} unit="g" />
-          <NutrientRow label="Protein" value={n.proteins} unit="g" />
-          <NutrientRow label="Salt" value={n.salt} unit="g" />
-          <NutrientRow label="Sodium" value={n.sodium} unit="mg" />
-        </View>
-      </View>
-
-      {/* Ingredients Section */}
-      {product.ingredients_text ? (
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Ingredients List</Text>
-          <Text style={styles.ingredientsBody}>{product.ingredients_text}</Text>
-        </View>
-      ) : null}
-
-      {/* Allergens Section */}
-      {product.allergens_text ? (
-        <View style={styles.allergenCard}>
-          <Text style={styles.allergenTitle}>⚠️ Allergens Noted</Text>
-          <Text style={styles.allergenBody}>{product.allergens_text}</Text>
-        </View>
-      ) : null}
+      {/* Objective Nutritional Score ends */}
     </ScrollView>
   );
 }
@@ -805,5 +929,111 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#78350F',
     lineHeight: 18,
+  },
+  matchCard: {
+    backgroundColor: '#F5F2FB',
+    borderRadius: 16,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    marginBottom: Spacing.md,
+  },
+  matchHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  matchEyebrow: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#5B3491',
+    letterSpacing: 0.8,
+  },
+  matchGoalText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: Colors.textPrimary,
+    marginTop: 2,
+  },
+  matchScorePill: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  matchScoreNum: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  matchScoreMax: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: 'rgba(255,255,255,0.85)',
+    marginLeft: 1,
+  },
+  matchExplanation: {
+    fontSize: 13,
+    color: Colors.textPrimary,
+    lineHeight: 18,
+    marginBottom: 6,
+  },
+  matchDisclaimer: {
+    fontSize: 11,
+    color: Colors.textMuted,
+    fontStyle: 'italic',
+  },
+  highlightsSection: {
+    marginBottom: Spacing.md,
+  },
+  highlightsHeading: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.textSecondary,
+    marginBottom: 8,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  highlightsRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  highlightCard: {
+    flex: 1,
+    borderRadius: 18,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    elevation: 2,
+    shadowColor: '#1A1033',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+  },
+  highlightLabel: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    marginBottom: 6,
+  },
+  highlightValueRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+  },
+  highlightValue: {
+    fontSize: 24,
+    fontWeight: '800',
+  },
+  highlightUnit: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  highlightBasis: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+    marginTop: 4,
   },
 });
