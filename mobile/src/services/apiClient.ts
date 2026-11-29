@@ -62,8 +62,12 @@ export async function checkBackendHealth(): Promise<ApiCallResult<HealthCheckRes
   }
 }
 
+const _barcodeCache = new Map<string, { product: Product; ts: number }>();
+const BARCODE_CACHE_TTL_MS = 5 * 60 * 1000;
+const BARCODE_CACHE_MAX = 50;
+
 /**
- * Fetch product details by barcode via FastAPI backend.
+ * Fetch product details by barcode via FastAPI backend (with 5-min in-memory cache).
  */
 export async function fetchProductByBarcode(barcode: string): Promise<ProductLookupResult> {
   const cleanBarcode = barcode.trim();
@@ -73,6 +77,16 @@ export async function fetchProductByBarcode(barcode: string): Promise<ProductLoo
       notFound: false,
       error: 'Please enter or scan a valid barcode.',
       success: false,
+    };
+  }
+
+  const cachedEntry = _barcodeCache.get(cleanBarcode);
+  if (cachedEntry && Date.now() - cachedEntry.ts < BARCODE_CACHE_TTL_MS) {
+    return {
+      product: cachedEntry.product,
+      notFound: false,
+      error: null,
+      success: true,
     };
   }
 
@@ -109,6 +123,11 @@ export async function fetchProductByBarcode(barcode: string): Promise<ProductLoo
     }
 
     const product: Product = await response.json();
+    if (_barcodeCache.size >= BARCODE_CACHE_MAX) {
+      const oldestKey = _barcodeCache.keys().next().value;
+      if (oldestKey !== undefined) _barcodeCache.delete(oldestKey);
+    }
+    _barcodeCache.set(cleanBarcode, { product, ts: Date.now() });
     return {
       product,
       notFound: false,

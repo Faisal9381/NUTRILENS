@@ -221,22 +221,54 @@ export default function ProductAnalysisScreen() {
         </View>
       </View>
 
-      {/* 2. Personalized Match Score (Out of 10) */}
+      {/* 2. Side-by-Side Personalized (/5) & Official Nutrition Score (/5.0) */}
       <View style={styles.matchCard}>
-        <View style={styles.matchHeaderRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.matchEyebrow}>PERSONALIZED MATCH SCORE</Text>
-            <Text style={styles.matchGoalText}>
-              {nutritionProfile
-                ? `Tailored for ${nutritionProfile.primary_goal}`
-                : 'General Wellness Profile'}
+        <View style={styles.dualScoreRow}>
+          {/* Left: Personalized Score (/5) */}
+          <View style={styles.personalizedBox}>
+            <Text style={styles.matchEyebrow}>PERSONALIZED SCORE</Text>
+            <View style={styles.dualScoreValueRow}>
+              <Text style={[styles.dualScoreNum, { color: '#5B3491' }]}>
+                {(Math.round((matchResult.score / 2) * 10) / 10).toFixed(1)}
+              </Text>
+              <Text style={styles.dualScoreMax}>/ 5</Text>
+            </View>
+            <Text style={styles.dualScoreSub} numberOfLines={2}>
+              {nutritionProfile ? nutritionProfile.primary_goal : 'General Wellness'}
             </Text>
           </View>
-          <View style={[styles.matchScorePill, { backgroundColor: matchResult.color }]}>
-            <Text style={styles.matchScoreNum}>{matchResult.score.toFixed(1)}</Text>
-            <Text style={styles.matchScoreMax}>/10</Text>
+
+          {/* Right: Official Nutrition Score (/5.0) */}
+          <View style={styles.officialBox}>
+            <Text style={styles.officialEyebrow}>OFFICIAL NUTRITION SCORE</Text>
+            {scoreLoading ? (
+              <View style={styles.officialLoadingWrap}>
+                <ActivityIndicator size="small" color={Colors.primary} />
+                <Text style={styles.officialSub}>Loading...</Text>
+              </View>
+            ) : scoreData?.is_reliable && scoreData.score !== null && scoreData.score !== undefined ? (
+              <>
+                <View style={styles.dualScoreValueRow}>
+                  <Text style={[styles.dualScoreNum, { color: scoreData.color || Colors.primaryDark }]}>
+                    {scoreData.score.toFixed(1)}
+                  </Text>
+                  <Text style={styles.dualScoreMax}>/ 5.0</Text>
+                </View>
+                {scoreData.grade && scoreData.grade !== 'Insufficient Data' ? (
+                  <View style={[styles.officialGradePill, { backgroundColor: scoreData.color || Colors.primary }]}>
+                    <Text style={styles.officialGradeText}>Grade {scoreData.grade}</Text>
+                  </View>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <Text style={styles.officialUnavailable}>Not available</Text>
+                <Text style={styles.dualScoreSub}>Insufficient nutrition data</Text>
+              </>
+            )}
           </View>
         </View>
+
         <Text style={styles.matchExplanation}>{matchResult.explanation}</Text>
         <Text style={styles.matchDisclaimer}>{matchResult.disclaimer}</Text>
       </View>
@@ -320,63 +352,6 @@ export default function ProductAnalysisScreen() {
           <Text style={styles.allergenBody}>{product.allergens_text}</Text>
         </View>
       ) : null}
-
-      {/* 6. Objective Nutritional Score (0.0 to 5.0) — Unchanged Official Rating */}
-      <View style={styles.card}>
-        <View style={styles.scoreHeaderRow}>
-          <View>
-            <Text style={styles.sectionTitle}>Nutritional Score</Text>
-            <Text style={styles.sectionSubtitle}>
-              Deterministic backend rating out of 5.0
-            </Text>
-          </View>
-          {scoreData?.grade && scoreData.grade !== 'Insufficient Data' && (
-            <View style={[styles.gradeBadge, { backgroundColor: scoreData.color }]}>
-              <Text style={styles.gradeBadgeText}>Grade {scoreData.grade}</Text>
-            </View>
-          )}
-        </View>
-
-        {scoreLoading ? (
-          <View style={styles.scoreLoadingBox}>
-            <ActivityIndicator size="small" color={Colors.primary} />
-            <Text style={styles.scoreLoadingText}>Calculating score...</Text>
-          </View>
-        ) : scoreData?.is_reliable ? (
-          <View>
-            <View style={styles.scoreDisplayBox}>
-              <Text style={[styles.scoreValue, { color: scoreData.color }]}>
-                {scoreData.score?.toFixed(1)}
-              </Text>
-              <Text style={styles.scoreMax}>/ 5.0</Text>
-            </View>
-            <Text style={styles.scoreSummary}>{scoreData.summary}</Text>
-
-            {/* Positive & Negative Factors */}
-            <View style={styles.factorsContainer}>
-              {scoreData.positive_factors.map((factor, idx) => (
-                <View key={`pos-${idx}`} style={styles.factorItem}>
-                  <Text style={styles.factorIcon}>✅</Text>
-                  <Text style={styles.factorText}>{factor}</Text>
-                </View>
-              ))}
-              {scoreData.negative_factors.map((factor, idx) => (
-                <View key={`neg-${idx}`} style={styles.factorItem}>
-                  <Text style={styles.factorIcon}>⚠️</Text>
-                  <Text style={styles.factorText}>{factor}</Text>
-                </View>
-              ))}
-            </View>
-          </View>
-        ) : (
-          <View style={styles.insufficientBox}>
-            <Text style={styles.insufficientTitle}>Insufficient Data</Text>
-            <Text style={styles.insufficientText}>
-              {scoreData?.summary || 'Not enough nutritional figures to compute a reliable score.'}
-            </Text>
-          </View>
-        )}
-      </View>
 
       {/* Google Gemini AI Nutritional Intelligence Card (Step 4) */}
       <View style={styles.aiCard}>
@@ -931,54 +906,100 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   matchCard: {
-    backgroundColor: '#F5F2FB',
+    backgroundColor: '#FFFFFF',
     borderRadius: 16,
-    padding: 15,
+    padding: 12,
     borderWidth: 1,
-    borderColor: '#DDD6FE',
+    borderColor: '#E5E7EB',
     marginBottom: Spacing.md,
   },
-  matchHeaderRow: {
+  dualScoreRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    gap: 10,
+    marginBottom: 10,
+  },
+  personalizedBox: {
+    flex: 1,
+    backgroundColor: '#F5F2FB',
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
     justifyContent: 'space-between',
-    marginBottom: 8,
+  },
+  officialBox: {
+    flex: 1,
+    backgroundColor: '#ECFDF5',
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    justifyContent: 'space-between',
   },
   matchEyebrow: {
-    fontSize: 10.5,
+    fontSize: 10,
     fontWeight: '800',
     color: '#5B3491',
-    letterSpacing: 0.8,
+    letterSpacing: 0.6,
   },
-  matchGoalText: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: Colors.textPrimary,
-    marginTop: 2,
+  officialEyebrow: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#185C35',
+    letterSpacing: 0.5,
   },
-  matchScorePill: {
+  dualScoreValueRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
+    marginTop: 6,
+    marginBottom: 4,
   },
-  matchScoreNum: {
-    fontSize: 18,
+  dualScoreNum: {
+    fontSize: 28,
     fontWeight: '800',
+  },
+  dualScoreMax: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.textMuted,
+    marginLeft: 3,
+  },
+  dualScoreSub: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.textSecondary,
+  },
+  officialLoadingWrap: {
+    paddingVertical: 10,
+    gap: 4,
+  },
+  officialSub: {
+    fontSize: 11,
+    color: Colors.textSecondary,
+  },
+  officialGradePill: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  officialGradeText: {
+    fontSize: 11,
+    fontWeight: '700',
     color: '#FFFFFF',
   },
-  matchScoreMax: {
-    fontSize: 12,
+  officialUnavailable: {
+    fontSize: 15,
     fontWeight: '700',
-    color: 'rgba(255,255,255,0.85)',
-    marginLeft: 1,
+    color: Colors.textSecondary,
+    marginTop: 8,
+    marginBottom: 4,
   },
   matchExplanation: {
     fontSize: 13,
     color: Colors.textPrimary,
     lineHeight: 18,
-    marginBottom: 6,
+    marginBottom: 4,
   },
   matchDisclaimer: {
     fontSize: 11,
