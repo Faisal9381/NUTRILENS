@@ -1,13 +1,23 @@
 import logging
+import re
+from datetime import datetime, timedelta, timezone
 from typing import Optional, List
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from app.models.product import Product
+from app.models.barcode_lookup_cache import BarcodeLookupCache
 from app.schemas.product import ProductResponse, NutrientsSchema
 from app.services.open_food_facts import OpenFoodFactsService
 from app.services.usda_fdc_service import USDAFoodDataService
 
 logger = logging.getLogger("nutrilens.product_service")
+NEGATIVE_CACHE_TTL_HOURS = 24
+
+
+def _normalize_barcode(raw: str) -> str:
+    stripped = raw.strip()
+    digits = re.sub(r"\D", "", stripped)
+    return digits if 8 <= len(digits) <= 14 else stripped
 
 
 class ProductService:
@@ -48,18 +58,33 @@ class ProductService:
         db: Optional[Session] = None
     ) -> Optional[ProductResponse]:
         """
-        Check database cache first. If not cached, query Open Food Facts API,
-        save to database if DB is reachable, and return standardized product.
+        Local-first barcode lookup workflow:
+        1. Normalize barcode and search local PostgreSQL `products` catalogue.
+        2. Check negative lookup cache (`barcode_lookup_cache`) to avoid repeated external API hits.
+        3. On miss, query USDA FoodData Central & Open Food Facts v2 API.
+        4. Validate & persist suitable external records into `products`, or cache negative result.
         """
-        clean_barcode = barcode.strip()
+        clean_barcode = _normalize_barcode(barcode)
 
-        # 1. Check PostgreSQL Cache if session is available
+        # 1. Check local PostgreSQL / SQL catalogue first
         if db is not None:
             try:
                 cached_product = db.query(Product).filter(Product.barcode == clean_barcode).first()
                 if cached_product:
-                    logger.info(f"Cache hit in PostgreSQL for barcode {clean_barcode}")
+                    logger.info(f"Local catalogue hit for barcode {clean_barcode}")
                     return cls._model_to_schema(cached_product, cached=True)
+
+                # Check negative lookup cache before calling external APIs
+                neg = (
+                    db.query(BarcodeLookupCache)
+                    .filter(BarcodeLookupCache.barcode == clean_barcode)
+                    .first()
+                )
+                if neg and neg.expires_at:
+                    exp = neg.expires_at if neg.expires_at.tzinfo else neg.expires_at.replace(tzinfo=timezone.utc)
+                    if exp > datetime.now(timezone.utc):
+                        logger.info(f"Negative cache hit for unknown barcode {clean_barcode}; skipping external APIs.")
+                        return None
             except Exception as exc:
                 logger.warning(f"Database lookup failed for barcode {clean_barcode}: {exc}")
 
@@ -70,19 +95,56 @@ class ProductService:
         # 3. Fallback to Open Food Facts v2 API if not in USDA FDC
         if not parsed_data:
             raw_product = await OpenFoodFactsService.fetch_product_by_barcode(clean_barcode)
-            if not raw_product:
-                return None
-            parsed_data = OpenFoodFactsService.parse_product_payload(clean_barcode, raw_product)
+            if raw_product:
+                parsed_data = OpenFoodFactsService.parse_product_payload(clean_barcode, raw_product)
 
-        # 4. Cache to PostgreSQL if DB is available
-        saved_product = None
+        # 4. Validate returned product data; if not found/invalid, record negative cache
+        if not parsed_data or not (parsed_data.get("product_name") or "").strip():
+            if db is not None:
+                try:
+                    now = datetime.now(timezone.utc)
+                    exp = now + timedelta(hours=NEGATIVE_CACHE_TTL_HOURS)
+                    neg = db.query(BarcodeLookupCache).filter(BarcodeLookupCache.barcode == clean_barcode).first()
+                    if neg:
+                        neg.status = "not_found"
+                        neg.source_checked = "usda_fdc,open_food_facts"
+                        neg.checked_at = now
+                        neg.expires_at = exp
+                    else:
+                        db.add(
+                            BarcodeLookupCache(
+                                barcode=clean_barcode,
+                                status="not_found",
+                                source_checked="usda_fdc,open_food_facts",
+                                checked_at=now,
+                                expires_at=exp,
+                            )
+                        )
+                    db.commit()
+                except Exception as exc:
+                    db.rollback()
+                    logger.warning(f"Failed to write negative cache for {clean_barcode}: {exc}")
+            return None
+
+        # Set quality/attribution metadata on newly fetched external products
+        src = parsed_data.get("source", "open_food_facts")
+        parsed_data.setdefault(
+            "verification_status",
+            "verified" if src in ("usda_fdc", "govt_nin") else "community",
+        )
+        parsed_data.setdefault(
+            "source_attribution",
+            "Open Food Facts (ODbL-1.0)" if src == "open_food_facts" else "USDA FoodData Central",
+        )
+
+        # 5. Persist validated external product to local catalogue
         if db is not None:
             try:
                 new_product = Product(**parsed_data)
                 db.add(new_product)
                 db.commit()
                 db.refresh(new_product)
-                logger.info(f"Successfully cached product {clean_barcode} in PostgreSQL (ID: {new_product.id})")
+                logger.info(f"Successfully saved external product {clean_barcode} to catalogue (ID: {new_product.id})")
                 return cls._model_to_schema(new_product, cached=False)
             except Exception as exc:
                 db.rollback()

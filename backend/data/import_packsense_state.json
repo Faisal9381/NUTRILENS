@@ -1,0 +1,15 @@
+{
+  "last_row_index": 25208,
+  "imported": 33354,
+  "rejected": 167896,
+  "reasons": {
+    "invalid_barcode": 59,
+    "missing_name": 3189,
+    "no_nutrition_or_brand": 4386,
+    "open_error_flags": 704,
+    "not_present_in_snapshot": 9,
+    "outlier_macro": 6,
+    "outlier_energy": 2
+  },
+  "updated_at": "2026-11-29T08:56:09.743596+00:00"
+}
