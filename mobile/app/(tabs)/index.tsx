@@ -18,7 +18,9 @@ import {
   TextInput,
   ActivityIndicator,
   StatusBar,
+  Image,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter, useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -26,6 +28,7 @@ import { useAuth } from '../../src/context/AuthContextProvider';
 import {
   checkBackendHealth,
   fetchNutritionProfile,
+  fetchProductByBarcode,
   HealthCheckResponse,
   NutritionProfilePayload,
 } from '../../src/services/apiClient';
@@ -35,6 +38,7 @@ import {
   FoodIcon,
   RewardsTrophyIcon,
   CompareIcon,
+  LeafIcon,
 } from '../../src/components/NutriIcons';
 
 function getPersonalizedSubtitle(profile: NutritionProfilePayload | null): string {
@@ -82,74 +86,76 @@ interface FeaturedProduct {
   size: string;
   score: string;
   badgeColor: string;
-  emoji: string;
   tint: string;
   barcode: string;
+  fallbackImageUrl?: string;
 }
+
+const FEATURED_IMAGE_CACHE_KEY = '@nutrilens_featured_images_v1';
 
 const TOP_SCANNED_FOOD: FeaturedProduct[] = [
   {
     id: '1',
-    name: 'Coca-Cola Crisp Taste Diet Coke',
+    name: 'Coca-Cola Zero Sugar',
     size: '330.0ml',
     score: 'NR',
     badgeColor: C.badgeGray,
-    emoji: '🥤',
     tint: '#FDECEC',
     barcode: '5449000131805',
+    fallbackImageUrl: 'https://images.openfoodfacts.org/images/products/544/900/013/1805/front_en.810.400.jpg',
   },
   {
     id: '2',
-    name: 'Amul Taaza Homogenised Toned Milk',
-    size: '200.0ml',
+    name: 'Amul Pasteurised Butter',
+    size: '100.0g',
     score: '3.3',
     badgeColor: C.badgeGreen,
-    emoji: '🥛',
     tint: '#EAF4FF',
     barcode: '8901262010023',
+    fallbackImageUrl: 'https://images.openfoodfacts.org/images/products/890/126/201/0023/front_en.7.400.jpg',
   },
   {
     id: '3',
-    name: 'Yoga Bar High Protein Oats Dark...',
-    size: '250.0g',
+    name: 'Yoga Bar High Protein Muesli+',
+    size: '400.0g',
     score: '3.6',
     badgeColor: C.badgeGreen,
-    emoji: '🥣',
     tint: '#F3ECFF',
-    barcode: '8906097750014',
+    barcode: '8904335601890',
+    fallbackImageUrl: 'https://images.openfoodfacts.org/images/products/890/433/560/1890/front_en.22.400.jpg',
   },
   {
     id: '4',
-    name: 'Britannia NutriChoice Digestive',
-    size: '200.0g',
-    score: '3.1',
-    badgeColor: C.badgeGreen,
-    emoji: '🍪',
+    name: 'Cadbury Dairy Milk',
+    size: '50.0g',
+    score: '2.1',
+    badgeColor: C.badgeAmber,
     tint: '#FEF5E4',
-    barcode: '8901063092013',
+    barcode: '8901233030548',
+    fallbackImageUrl: 'https://images.openfoodfacts.org/images/products/890/123/303/0548/front_en.16.400.jpg',
   },
 ];
 
 const POPULAR_SNACKS: FeaturedProduct[] = [
   {
     id: '5',
-    name: 'Makhana Roasted Himalayan Salt',
-    size: '75.0g',
+    name: 'MyFitness Peanut Butter',
+    size: '510.0g',
     score: '4.2',
     badgeColor: C.badgeGreen,
-    emoji: '🍿',
     tint: '#ECFDF3',
-    barcode: '8908005471012',
+    barcode: '8904327600924',
+    fallbackImageUrl: 'https://images.openfoodfacts.org/images/products/890/432/760/0924/front_fr.3.400.jpg',
   },
   {
     id: '6',
-    name: 'Epigamia Greek Yogurt Natural',
-    size: '90.0g',
-    score: '4.4',
+    name: 'Sundrop Peanut Butter',
+    size: '462.0g',
+    score: '3.9',
     badgeColor: C.badgeGreen,
-    emoji: '🍨',
     tint: '#F0F9FF',
-    barcode: '8906082420014',
+    barcode: '8901512141804',
+    fallbackImageUrl: 'https://images.openfoodfacts.org/images/products/890/151/214/1804/front_en.3.400.jpg',
   },
   {
     id: '7',
@@ -157,9 +163,9 @@ const POPULAR_SNACKS: FeaturedProduct[] = [
     size: '70.0g',
     score: '1.9',
     badgeColor: C.badgeAmber,
-    emoji: '🍜',
     tint: '#FFF7ED',
     barcode: '8901058851298',
+    fallbackImageUrl: 'https://images.openfoodfacts.org/images/products/890/105/885/1298/front_en.31.400.jpg',
   },
 ];
 
@@ -173,6 +179,8 @@ export default function HomeScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [nutritionProfile, setNutritionProfile] = useState<NutritionProfilePayload | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
+  const [productImages, setProductImages] = useState<Record<string, string>>({});
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     (async () => {
@@ -180,6 +188,50 @@ export default function HomeScreen() {
       if (r.success && r.data) setHealth(r.data);
       setHealthLoading(false);
     })();
+  }, []);
+
+  // Load cached featured product photos immediately, then refresh from backend/Neon DB
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const cachedJson = await AsyncStorage.getItem(FEATURED_IMAGE_CACHE_KEY);
+        if (cachedJson && !cancelled) {
+          setProductImages(JSON.parse(cachedJson));
+        }
+      } catch {
+        // Ignore cache read error
+      }
+
+      const allFeatured = [...TOP_SCANNED_FOOD, ...POPULAR_SNACKS];
+      const results = await Promise.allSettled(
+        allFeatured.map((item) => fetchProductByBarcode(item.barcode))
+      );
+
+      if (cancelled) return;
+      const nextImages: Record<string, string> = {};
+      results.forEach((res, idx) => {
+        const item = allFeatured[idx];
+        const dbImg =
+          res.status === 'fulfilled' && res.value.success && res.value.product?.image_url
+            ? res.value.product.image_url
+            : null;
+        if (dbImg) {
+          nextImages[item.barcode] = dbImg;
+        } else if (item.fallbackImageUrl) {
+          nextImages[item.barcode] = item.fallbackImageUrl;
+        }
+      });
+
+      setProductImages((prev) => {
+        const merged = { ...prev, ...nextImages };
+        AsyncStorage.setItem(FEATURED_IMAGE_CACHE_KEY, JSON.stringify(merged)).catch(() => {});
+        return merged;
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const loadUserNutritionProfile = useCallback(async () => {
@@ -477,27 +529,42 @@ export default function HomeScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.carouselContainer}
         >
-          {TOP_SCANNED_FOOD.map((item) => (
-            <TouchableOpacity
-              key={item.id}
-              style={styles.productCard}
-              onPress={() => openFeaturedProduct(item)}
-              activeOpacity={0.85}
-            >
-              <View style={styles.productImageBox}>
-                <View style={[styles.productArtCircle, { backgroundColor: item.tint }]}>
-                  <Text style={styles.productEmoji}>{item.emoji}</Text>
+          {TOP_SCANNED_FOOD.map((item) => {
+            const imgUri = productImages[item.barcode] || item.fallbackImageUrl;
+            const showImage = Boolean(imgUri) && !failedImages[item.barcode];
+            return (
+              <TouchableOpacity
+                key={item.id}
+                style={styles.productCard}
+                onPress={() => openFeaturedProduct(item)}
+                activeOpacity={0.85}
+              >
+                <View style={styles.productImageBox}>
+                  {showImage ? (
+                    <Image
+                      source={{ uri: imgUri }}
+                      style={styles.productRealImage}
+                      resizeMode="contain"
+                      onError={() =>
+                        setFailedImages((prev) => ({ ...prev, [item.barcode]: true }))
+                      }
+                    />
+                  ) : (
+                    <View style={[styles.productArtCircle, { backgroundColor: item.tint }]}>
+                      <LeafIcon size={26} color={C.purpleText} />
+                    </View>
+                  )}
+                  <View style={[styles.scoreBadge, { backgroundColor: item.badgeColor }]}>
+                    <Text style={styles.scoreBadgeText}>{item.score}</Text>
+                  </View>
                 </View>
-                <View style={[styles.scoreBadge, { backgroundColor: item.badgeColor }]}>
-                  <Text style={styles.scoreBadgeText}>{item.score}</Text>
-                </View>
-              </View>
-              <Text style={styles.productName} numberOfLines={2}>
-                {item.name}
-              </Text>
-              <Text style={styles.productSize}>{item.size}</Text>
-            </TouchableOpacity>
-          ))}
+                <Text style={styles.productName} numberOfLines={2}>
+                  {item.name}
+                </Text>
+                <Text style={styles.productSize}>{item.size}</Text>
+              </TouchableOpacity>
+            );
+          })}
         </ScrollView>
 
         {/* ── Popular Healthy Picks Carousel ──────────────────────── */}
@@ -513,27 +580,42 @@ export default function HomeScreen() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.carouselContainer}
         >
-          {POPULAR_SNACKS.map((item) => (
-            <TouchableOpacity
-              key={item.id}
-              style={styles.productCard}
-              onPress={() => openFeaturedProduct(item)}
-              activeOpacity={0.85}
-            >
-              <View style={styles.productImageBox}>
-                <View style={[styles.productArtCircle, { backgroundColor: item.tint }]}>
-                  <Text style={styles.productEmoji}>{item.emoji}</Text>
+          {POPULAR_SNACKS.map((item) => {
+            const imgUri = productImages[item.barcode] || item.fallbackImageUrl;
+            const showImage = Boolean(imgUri) && !failedImages[item.barcode];
+            return (
+              <TouchableOpacity
+                key={item.id}
+                style={styles.productCard}
+                onPress={() => openFeaturedProduct(item)}
+                activeOpacity={0.85}
+              >
+                <View style={styles.productImageBox}>
+                  {showImage ? (
+                    <Image
+                      source={{ uri: imgUri }}
+                      style={styles.productRealImage}
+                      resizeMode="contain"
+                      onError={() =>
+                        setFailedImages((prev) => ({ ...prev, [item.barcode]: true }))
+                      }
+                    />
+                  ) : (
+                    <View style={[styles.productArtCircle, { backgroundColor: item.tint }]}>
+                      <LeafIcon size={26} color={C.purpleText} />
+                    </View>
+                  )}
+                  <View style={[styles.scoreBadge, { backgroundColor: item.badgeColor }]}>
+                    <Text style={styles.scoreBadgeText}>{item.score}</Text>
+                  </View>
                 </View>
-                <View style={[styles.scoreBadge, { backgroundColor: item.badgeColor }]}>
-                  <Text style={styles.scoreBadgeText}>{item.score}</Text>
-                </View>
-              </View>
-              <Text style={styles.productName} numberOfLines={2}>
-                {item.name}
-              </Text>
-              <Text style={styles.productSize}>{item.size}</Text>
-            </TouchableOpacity>
-          ))}
+                <Text style={styles.productName} numberOfLines={2}>
+                  {item.name}
+                </Text>
+                <Text style={styles.productSize}>{item.size}</Text>
+              </TouchableOpacity>
+            );
+          })}
         </ScrollView>
 
         <View style={{ height: 32 }} />
@@ -831,6 +913,11 @@ const styles = StyleSheet.create({
     borderRadius: 36,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  productRealImage: {
+    width: 102,
+    height: 102,
+    borderRadius: 10,
   },
   productEmoji: {
     fontSize: 36,

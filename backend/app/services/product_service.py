@@ -71,6 +71,27 @@ class ProductService:
             try:
                 cached_product = db.query(Product).filter(Product.barcode == clean_barcode).first()
                 if cached_product:
+                    # Enrich missing image_url / ingredients_text from Open Food Facts once and persist
+                    if not cached_product.image_url:
+                        try:
+                            raw_off = await OpenFoodFactsService.fetch_product_by_barcode(clean_barcode)
+                            if raw_off:
+                                off_img = raw_off.get("image_front_url") or raw_off.get("image_url") or raw_off.get("image_front_small_url")
+                                off_ing = raw_off.get("ingredients_text") or raw_off.get("ingredients_text_en")
+                                updated = False
+                                if off_img:
+                                    cached_product.image_url = off_img[:500]
+                                    updated = True
+                                if off_ing and not cached_product.ingredients_text:
+                                    cached_product.ingredients_text = off_ing
+                                    updated = True
+                                if updated:
+                                    db.commit()
+                                    db.refresh(cached_product)
+                        except Exception as enrich_exc:
+                            db.rollback()
+                            logger.debug(f"Image enrichment skipped for {clean_barcode}: {enrich_exc}")
+
                     logger.info(f"Local catalogue hit for barcode {clean_barcode}")
                     return cls._model_to_schema(cached_product, cached=True)
 
