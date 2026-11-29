@@ -1,32 +1,39 @@
+
 # Dependencies
 node_modules/
 .pnp
 .pnp.js
-.idea
-
-# Testing
-coverage/
 
 # Expo
 .expo/
 dist/
 web-build/
 
-# Native builds
-*.orig.*
+# Android native builds
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+
+# Native signing files and credentials
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
 *.mobileprovision
 
+# Temporary native files
+*.orig.*
+
 # Metro
 .metro-health-check*
 
 # Environment files
-.env*.local
 .env
+.env.*
 !.env.example
+*.local
 
 # Python / Backend
 __pycache__/
@@ -34,12 +41,22 @@ __pycache__/
 *$py.class
 *.so
 .Python
-backend/venv/
+venv/
+.venv/
 backend/.pytest_cache/
-backend/__pycache__/
-backend/*/__pycache__/
-backend/*/*/__pycache__/
 
-# OS Files
+# Testing
+coverage/
+.pytest_cache/
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+
+# OS files
 .DS_Store
 Thumbs.db
+
+# Logs
+*.log
